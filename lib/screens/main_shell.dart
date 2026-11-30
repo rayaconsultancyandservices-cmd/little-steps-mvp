@@ -25,7 +25,7 @@ class _MainShellState extends State<MainShell> {
   // 1 Attendance
   // 2 Photos
   // 3 Diary
-  // 4 Circulars
+  // 4 Circulars  (Home वरून उघडतो) - फक्त वाचण्यासाठी; Circulars फक्त Admin पाठवतो.
   // 5 Messages   (Home वरून उघडतो)
   // 6 My Profile  (Home वरून उघडतो)
   // 7 (रिकामा)   - आधी Fees होता. बदल (Step 6): Fees फक्त Admin बघतो, Teacher app मधून काढला.
@@ -54,7 +54,11 @@ class _MainShellState extends State<MainShell> {
       AttendanceScreen(onBack: _goHome),
       PhotosScreen(onBack: _goHome),
       DiaryScreen(onBack: _goHome),
-      CircularScreen(onBack: _goHome),
+      // 4: Circulars (read-only) — फक्त उघडल्यावर तयार होतो, म्हणजे Admin ने
+      // पाठवलेले circulars live दिसतात आणि बाकी tabs वर भार पडत नाही.
+      _selectedIndex == 4
+          ? CircularScreen(onBack: _goHome)
+          : const SizedBox.shrink(),
       MessagesScreen(onBack: _goHome),
       TeacherProfileScreen(onBack: _goHome),
       // 7 आणि 8: जागा रिकामी ठेवली आहे, म्हणजे बाकी screens चे index (9 Leave,

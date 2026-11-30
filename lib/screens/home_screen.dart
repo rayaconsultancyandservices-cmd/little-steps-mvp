@@ -489,12 +489,13 @@ class _HomeScreenState extends State<HomeScreen> {
                 dot: !s.diaryPublished,
                 onTap: () => _go(3),
               ),
+              // Circulars — फक्त वाचण्यासाठी; Admin ने पाठवलेले circulars दिसतात.
               _tile(
                 width: width,
                 icon: Icons.campaign_rounded,
                 label: 'Circulars',
                 color: const Color(0xFF4786C7),
-                light: const Color(0xFFEAF2FF),
+                light: const Color(0xFFE8F1FB),
                 onTap: () => _go(4),
               ),
               _tile(
@@ -968,7 +969,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _buildEvents(AppState s, DateTime now) {
     final events = <_EventItem>[];
 
-    // खरे upcoming events: Firestore events + event date असलेले circulars
+    // खरे upcoming events: फक्त Admin ने टाकलेले (Firestore events)
     final today = DateTime(now.year, now.month, now.day);
     for (final e in s.events) {
       if (e.date.isBefore(today)) continue;
@@ -988,9 +989,7 @@ class _HomeScreenState extends State<HomeScreen> {
       children: [
         _sectionHeader(
           'Upcoming Events',
-          'Important dates and school activities',
-          trailing: 'Circulars',
-          onTrailingTap: () => _go(4),
+          'Holidays and events set by the school',
         ),
         const SizedBox(height: 11),
         Column(
@@ -1008,8 +1007,9 @@ class _HomeScreenState extends State<HomeScreen> {
               child: Material(
                 color: Colors.white,
                 borderRadius: BorderRadius.circular(15),
+                // बदल: Circulars screen Teacher app मधून काढली, म्हणून event row दाबता येत नाही.
                 child: InkWell(
-                  onTap: () => _go(4),
+                  onTap: null,
                   borderRadius: BorderRadius.circular(15),
                   child: Container(
                     width: double.infinity,

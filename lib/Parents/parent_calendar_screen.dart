@@ -7,7 +7,9 @@ import '../widgets/parent_widgets.dart';
 import 'parent_home_screen.dart' show ParentColors;
 
 /// P8 · Holidays & Events (Calendar)
-/// Teacher ने circular मध्ये event date दिली की ती इथे आपोआप दिसते.
+/// बदल: Holidays, Meetings, Events आणि Celebrations हे सगळे फक्त school Admin
+/// ठरवतो आणि टाकतो — Teacher नाही. म्हणून इथे फक्त Admin चे events दिसतात;
+/// Teacher ने circular मध्ये दिलेली event date इथे येत नाही.
 ///
 /// Features:
 ///  - Back arrow (same as the other screens) + "Today" jump button
@@ -63,7 +65,11 @@ class _ParentCalendarScreenState extends State<ParentCalendarScreen> {
   bool _same(DateTime a, DateTime b) =>
       a.year == b.year && a.month == b.month && a.day == b.day;
 
+  // बदल: `AppState.events` मध्ये Admin चे events (Firestore document id असलेले) आणि
+  // Teacher च्या circular मधून तयार झालेले events (id रिकामा) मिसळलेले असतात.
+  // इथे फक्त Admin चे (id असलेले) घेतो, म्हणजे Calendar वर फक्त Admin चंच दिसतं.
   List<SchoolEvent> _all(AppState s) => s.events
+      .where((e) => e.id.isNotEmpty)
       .where((e) => _filter == null || e.category == _filter)
       .toList();
 
@@ -262,7 +268,7 @@ class _ParentCalendarScreenState extends State<ParentCalendarScreen> {
                 ),
                 SizedBox(height: 2),
                 Text(
-                  'Holidays & events',
+                  'Holidays & events · by School Admin',
                   style: TextStyle(
                     fontSize: 10.5,
                     fontWeight: FontWeight.w600,

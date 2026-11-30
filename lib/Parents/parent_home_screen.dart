@@ -202,7 +202,6 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
           });
         }
         final now = DateTime.now();
-        final todayPhotos = s.childPhotosOn(now);
         final post = s.diaryFor(now);
         final circulars = s.visibleCirculars;
         final latest = circulars.isEmpty ? null : circulars.first;
@@ -220,13 +219,12 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
           _header(context, s, notifs),
           // बदल: Hero card आता tap करता येत नाही (Attendance आता quick-action मधून उघडतो).
           _heroCard(s),
-          _glance(s, todayPhotos.length, post != null),
           _quickActions(context, due != null, s.unreadMessages > 0),
           if (s.pendingAckCount > 0) _ackBanner(s.pendingAckCount),
           if (due != null) _feeBanner(due, today),
           // नवीन: रजेच्या अर्जाची स्थिती
           if (_latestLeave(s) != null) _leaveCard(context, _latestLeave(s)!),
-          _photosCard(s, todayPhotos),
+          _photosCard(s),
           _diaryCard(post),
           _eventsCard(context, upcoming),
           _messageCard(context, lastMsg),
@@ -851,82 +849,6 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
   }
 
   // ---------------------------------------------------------------
-  // 3. TODAY AT A GLANCE
-  // ---------------------------------------------------------------
-  Widget _glance(AppState s, int photoCount, bool diaryDone) {
-    Widget stat(IconData icon, String value, String label, int tab,
-        {bool highlight = false}) {
-      return Expanded(
-        child: _Tap(
-          onTap: () => widget.onNavigate(tab),
-          child: Container(
-            padding: const EdgeInsets.fromLTRB(10, 9, 10, 9),
-            decoration: _cardDecoration(),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                Container(
-                  width: 26,
-                  height: 26,
-                  decoration: BoxDecoration(
-                    color: highlight
-                        ? ParentColors.primary
-                        : ParentColors.tint,
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Icon(icon,
-                      size: 14,
-                      color: highlight ? Colors.white : ParentColors.primary),
-                ),
-                const SizedBox(height: 7),
-                FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: Alignment.center,
-                  child: Text(
-                    value,
-                    style: const TextStyle(
-                      fontSize: 14.5,
-                      fontWeight: FontWeight.w900,
-                      color: ParentColors.dark,
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 1),
-                Text(
-                  label,
-                  textAlign: TextAlign.center,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 9.5,
-                    color: ParentColors.muted,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      );
-    }
-
-    final unread = s.unreadCircularCount;
-    return Row(
-      children: [
-        stat(Icons.photo_library_rounded, '$photoCount', 'Photos today', 1,
-            highlight: photoCount > 0),
-        const SizedBox(width: 8),
-        stat(Icons.menu_book_rounded, diaryDone ? 'Published' : 'Pending',
-            'Class diary', 2,
-            highlight: diaryDone),
-        const SizedBox(width: 8),
-        stat(Icons.campaign_rounded, '$unread', 'New circulars', 3,
-            highlight: unread > 0),
-      ],
-    );
-  }
-
-  // ---------------------------------------------------------------
   // 4. QUICK ACTIONS
   // ---------------------------------------------------------------
   Widget _quickActions(BuildContext context, bool feeDue, bool msgUnread) {
@@ -1154,69 +1076,133 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
   // ---------------------------------------------------------------
   // 6. PHOTOS
   // ---------------------------------------------------------------
-  Widget _photosCard(AppState s, List<SharedPhoto> photos) {
+  // नवीन: तारखेनुसार गट (date-wise groups). आजचे फोटो नसले तरी मागचे फोटो
+  // तारखेच्या label सह दिसतात, उदा. "29/11/2026 · 3 photos".
+  static const int _maxDateGroups = 10; // Home वर जास्तीत जास्त इतक्या तारखा
+  static const double _tileSize = 128;
+
+  String _fmtDate(DateTime d) =>
+      '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year}';
+
+  /// photoBatches (नवीन आधी) मधून तारखेनुसार फोटो गोळा करतो.
+  List<({DateTime day, List<SharedPhoto> photos})> _photoGroups(AppState s) {
+    final order = <String>[];
+    final days = <String, DateTime>{};
+    final map = <String, List<SharedPhoto>>{};
+    for (final b in s.photoBatches) {
+      final key = AppState.dayKey(b.sentAt);
+      if (!map.containsKey(key)) {
+        order.add(key);
+        days[key] = DateTime(b.sentAt.year, b.sentAt.month, b.sentAt.day);
+        map[key] = <SharedPhoto>[];
+      }
+      map[key]!.addAll(b.photos);
+    }
+    return [
+      for (final k in order) (day: days[k]!, photos: map[k]!),
+    ];
+  }
+
+  Widget _photosCard(AppState s) {
+    final groups = _photoGroups(s).take(_maxDateGroups).toList();
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+
     return _card(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           _sectionTitle(
             Icons.photo_library_rounded,
-            'Photos of ${s.child.firstName} · Today',
+            'Photos of ${s.child.firstName}',
             action: 'See all',
             onAction: () => widget.onNavigate(1),
           ),
-          if (photos.isEmpty)
-            _emptyNote(Icons.image_outlined, 'No photos shared today yet.')
+          if (groups.isEmpty)
+            _emptyNote(Icons.image_outlined, 'No photos shared yet.')
           else
-          // बदल: नेहमी 3 जागा (slots). 1 किंवा 2 फोटो असले तरी प्रत्येक फोटो
-          // तेवढ्याच (एक-तृतीयांश रुंदीच्या) आकारात दिसतो — एकटा फोटो मोठा होत नाही.
-            Row(
-              children: [
-                for (var i = 0; i < 3; i++) ...[
-                  if (i > 0) const SizedBox(width: 6),
-                  Expanded(
-                    child: i >= photos.length
-                        ? const SizedBox.shrink()
-                        : AspectRatio(
-                      aspectRatio: 1,
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          // बदल: खरा फोटो दाखवतो (रंगीत box + icon नाही).
-                          GestureDetector(
-                            onTap: () => widget.onNavigate(1),
-                            child: ClipRRect(
-                              borderRadius: BorderRadius.circular(14),
-                              child: _photoThumb(photos[i]),
-                            ),
-                          ),
-                          if (i == 2 && photos.length > 3)
-                            IgnorePointer(
-                              child: Container(
-                                decoration: BoxDecoration(
-                                  color: ParentColors.dark
-                                      .withValues(alpha: .55),
-                                  borderRadius: BorderRadius.circular(14),
-                                ),
-                                alignment: Alignment.center,
-                                child: Text(
-                                  '+${photos.length - 3}',
-                                  style: const TextStyle(
-                                    fontSize: 15.5,
-                                    fontWeight: FontWeight.w900,
-                                    color: Colors.white,
-                                  ),
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ],
+          // बदल: सर्व तारखा एकाच आडव्या (horizontal) ओळीत. प्रत्येक तारखेसाठी
+          // फक्त एकच फोटो (cover) — त्यावर तारीख आणि त्या तारखेचे एकूण फोटो.
+            SizedBox(
+              height: _tileSize,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                physics: const BouncingScrollPhysics(),
+                itemCount: groups.length,
+                separatorBuilder: (_, __) => const SizedBox(width: 8),
+                itemBuilder: (context, i) => _photoDateTile(
+                  groups[i].day,
+                  groups[i].photos,
+                  groups[i].day == today,
+                ),
+              ),
             ),
         ],
+      ),
+    );
+  }
+
+  /// एका तारखेचा एक tile: पहिला फोटो + त्यावर "Today / 29/11/2026" आणि "3 photos".
+  Widget _photoDateTile(DateTime day, List<SharedPhoto> photos, bool isToday) {
+    final count = photos.length;
+    return GestureDetector(
+      onTap: () => widget.onNavigate(1),
+      child: SizedBox(
+        width: _tileSize,
+        height: _tileSize,
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(14),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              _photoThumb(photos.first),
+              // खालचा गडद gradient — मजकूर नीट वाचता यावा म्हणून.
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: Container(
+                  padding: const EdgeInsets.fromLTRB(8, 18, 8, 8),
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        ParentColors.dark.withValues(alpha: 0),
+                        ParentColors.dark.withValues(alpha: .78),
+                      ],
+                    ),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        isToday ? 'Today' : _fmtDate(day),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w900,
+                          color: Colors.white,
+                        ),
+                      ),
+                      const SizedBox(height: 1),
+                      Text(
+                        '$count ${count == 1 ? 'photo' : 'photos'}',
+                        style: const TextStyle(
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w700,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

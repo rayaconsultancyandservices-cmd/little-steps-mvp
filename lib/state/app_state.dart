@@ -1084,11 +1084,28 @@ class AppState extends ChangeNotifier {
         List<SharedPhoto>? photos,
         String caption = '',
         bool wholeClass = false,
+        // नवीन: फोटो / event ची तारीख. null = आज. (भविष्यातली तारीख चालत नाही.)
+        DateTime? photoDate,
       }) async {
     final list = (photos != null && photos.isNotEmpty)
         ? photos
         : List.generate(count, (i) => SharedPhoto(i % 4, const []));
     final now = DateTime.now();
+
+    // नवीन: Parent ला फोटो ज्या तारखेखाली दिसतो ती तारीख (`sentAt`).
+    // आजची / null असेल तर आत्ताची वेळ; मागची तारीख असेल तर ती तारीख + आत्ताची वेळ.
+    // खरी पाठवलेली वेळ `sharedAt` मध्ये वेगळी जपली जाते.
+    DateTime sentAt = now;
+    if (photoDate != null) {
+      final d = DateTime(photoDate.year, photoDate.month, photoDate.day);
+      final today = DateTime(now.year, now.month, now.day);
+      if (d.isAfter(today)) {
+        throw 'Photo date cannot be in the future.';
+      }
+      if (d != today) {
+        sentAt = DateTime(d.year, d.month, d.day, now.hour, now.minute);
+      }
+    }
     final batchId = _db.collection('classes').doc().id;
 
     // बदल (Spark plan): Firebase Storage ऐवजी लहान केलेला फोटो base64 म्हणून
@@ -1112,10 +1129,21 @@ class AppState extends ChangeNotifier {
       final p = list[i];
       final audience = <String>{};
       if (wholeClass) {
-        audience.add('all');
+        // नवीन: Whole class मध्येही ज्या मुलाच्या Parent ने photos ला "No" म्हटलं
+        // त्याला फोटो जात नाही. कोणीच "No" म्हटलं नसेल तर 'all' (नंतर आलेल्या
+        // मुलांनाही दिसतं); नाहीतर फक्त परवानगी असलेल्या मुलांचे ids.
+        final anyBlocked = students.any((s) => s.consentPhotos == false);
+        if (!anyBlocked) {
+          audience.add('all');
+        } else {
+          for (final s in students) {
+            if (s.consentPhotos == false) continue;
+            audience.add(s.id);
+          }
+        }
       } else {
         for (final s in students) {
-          // नवीन: ज्या मुलाच्या Parent ने photos ला "No" म्हटलं त्याला tag होत नाही.
+          // ज्या मुलाच्या Parent ने photos ला "No" म्हटलं त्याला tag होत नाही.
           if (s.consentPhotos == false) continue;
           if (s.matches(p.tags)) audience.add(s.id);
         }
@@ -1128,7 +1156,8 @@ class AppState extends ChangeNotifier {
         'caption': caption,
         'wholeClass': wholeClass,
         'audience': audience.toList(),
-        'sentAt': Timestamp.fromDate(now),
+        'sentAt': Timestamp.fromDate(sentAt),
+        'sharedAt': Timestamp.fromDate(now),
         'classId': classId,
       });
     }
@@ -1608,19 +1637,12 @@ class AppState extends ChangeNotifier {
     return null;
   }
 
-  /// Calendar events = extra events + circulars ज्यांना event date आहे.
+  /// बदल: Holidays, Meetings, Events आणि Celebrations फक्त school Admin ठरवतो.
+  /// Admin ने class च्या `events` मध्ये टाकलेले events (Teacher आणि Parent दोघांना
+  /// real-time मिळतात — `_startClassFeeds`) हेच इथे येतात. Teacher ने circular मध्ये
+  /// दिलेली event date आता event म्हणून मिसळली जात नाही.
   List<SchoolEvent> get events {
     final list = <SchoolEvent>[..._extraEvents];
-    for (final c in visibleCirculars) {
-      if (c.eventDate != null) {
-        list.add(SchoolEvent(
-          date: c.eventDate!,
-          title: c.title,
-          category: c.category == 'Notice' ? 'Event' : c.category,
-          note: firstLine(c.message),
-        ));
-      }
-    }
     list.sort((a, b) => a.date.compareTo(b.date));
     return list;
   }

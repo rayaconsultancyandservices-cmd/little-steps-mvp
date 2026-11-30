@@ -87,6 +87,19 @@ class _PhotosScreenState extends State<PhotosScreen> {
   String? _activity;
   bool _sending = false;
 
+  // नवीन: फोटो / event ची तारीख (डिफॉल्ट = आज). Parent ला फोटो याच तारखेखाली दिसतात.
+  DateTime _photoDate = _dateOnly(DateTime.now());
+
+  static DateTime _dateOnly(DateTime d) => DateTime(d.year, d.month, d.day);
+
+  bool get _isToday => _photoDate == _dateOnly(DateTime.now());
+
+  String _fmtDate(DateTime d) =>
+      '${d.day.toString().padLeft(2, '0')}/'
+          '${d.month.toString().padLeft(2, '0')}/${d.year}';
+
+  String get _dateLabel => _isToday ? 'Today' : _fmtDate(_photoDate);
+
   // सुरुवातीला रिकामी list – teacher स्वतः photos जोडतो.
   final List<_Photo> _photos = [];
 
@@ -123,6 +136,29 @@ class _PhotosScreenState extends State<PhotosScreen> {
     }
 
     return map;
+  }
+
+  // नवीन: ज्या मुलांच्या Parent ने photos ला "No" म्हटलं (consent दिला नाही).
+  Set<String> get _noConsentNames => {
+    for (final c in AppState.instance.students)
+      if (c.consentPhotos == false && c.firstName.isNotEmpty) c.firstName,
+  };
+
+  int get _noConsentCount => AppState.instance.students
+      .where((c) => c.consentPhotos == false)
+      .length;
+
+  Future<void> _pickPhotoDate() async {
+    final today = _dateOnly(DateTime.now());
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _photoDate,
+      firstDate: today.subtract(const Duration(days: 90)),
+      lastDate: today,
+      helpText: 'Photo / event date',
+    );
+    if (picked == null || !mounted) return;
+    setState(() => _photoDate = _dateOnly(picked));
   }
 
   int get _untaggedCount => _photos.where((p) => p.tags.isEmpty).length;
@@ -234,10 +270,23 @@ class _PhotosScreenState extends State<PhotosScreen> {
 
     final count = _photos.length;
     final photoWord = count == 1 ? 'photo' : 'photos';
+
+    // नवीन: consent न दिलेल्या मुलांना फोटो जात नाही — किती जणांना जाईल ते मोजतो.
+    final blockedTagged = _mode == 0
+        ? (_allTaggedChildren.intersection(_noConsentNames).toList()..sort())
+        : <String>[];
+    final receiving = _mode == 0
+        ? _allTaggedChildren.length - blockedTagged.length
+        : AppState.instance.totalChildren - _noConsentCount;
+    if (receiving <= 0) {
+      _msg('No parent can receive these photos — photo consent is not given '
+          'for the selected children.');
+      return;
+    }
     final audience = _mode == 0
-        ? 'parents of ${_allTaggedChildren.length} tagged '
-        '${_allTaggedChildren.length == 1 ? 'child' : 'children'}'
-        : 'all ${AppState.instance.totalChildren} children '
+        ? 'parents of $receiving tagged '
+        '${receiving == 1 ? 'child' : 'children'}'
+        : '$receiving ${receiving == 1 ? 'child' : 'children'} '
         'of ${AppState.instance.className}';
 
     final confirmed = await showDialog<bool>(
@@ -252,6 +301,9 @@ class _PhotosScreenState extends State<PhotosScreen> {
         ),
         content: Text(
           '$count $photoWord will be shared with $audience.'
+              '${!_isToday ? '\nPhoto date: ${_fmtDate(_photoDate)}' : ''}'
+              '${blockedTagged.isNotEmpty ? '\nNot sent to: ${blockedTagged.join(', ')} (photo consent not given)' : ''}'
+              '${_mode == 1 && _noConsentCount > 0 ? '\n$_noConsentCount parent(s) have not allowed photos and will not receive them.' : ''}'
               '${_activity != null ? '\nActivity: $_activity' : ''}'
               '${_caption.text.trim().isNotEmpty ? '\nCaption: ${_caption.text.trim()}' : ''}',
           style: const TextStyle(fontSize: 12.5, height: 1.6),
@@ -305,6 +357,7 @@ class _PhotosScreenState extends State<PhotosScreen> {
         photos: sharedPhotos,
         caption: fullCaption,
         wholeClass: isWholeClass,
+        photoDate: _photoDate,
       )
           .timeout(const Duration(minutes: 3));
     } catch (e) {
@@ -320,6 +373,7 @@ class _PhotosScreenState extends State<PhotosScreen> {
       _photos.clear();
       _caption.clear();
       _activity = null;
+      _photoDate = _dateOnly(DateTime.now()); // पुढच्या वेळी पुन्हा "आज"
     });
 
     _msg('$count $photoWord shared with $audience.');
@@ -401,7 +455,12 @@ class _PhotosScreenState extends State<PhotosScreen> {
                       children: [
                         for (final child in _children)
                           FilterChip(
-                            label: Text(child),
+                            // नवीन: consent नसलेल्या मुलाच्या नावापुढे सूचना.
+                            label: Text(
+                              _noConsentNames.contains(child)
+                                  ? '$child · no photo consent'
+                                  : child,
+                            ),
                             selected: selected.contains(child),
                             selectedColor: AppColors.primaryLight,
                             checkmarkColor: _primary,
@@ -604,7 +663,7 @@ class _PhotosScreenState extends State<PhotosScreen> {
       backgroundColor: const Color(0xFFF5F8F6),
       appBar: buildPageAppBar(
         title: 'Photos',
-        subtitle: '${AppState.instance.className} · Today',
+        subtitle: '${AppState.instance.className} · $_dateLabel',
         onBack: widget.onBack,
       ),
       body: Column(
@@ -718,6 +777,11 @@ class _PhotosScreenState extends State<PhotosScreen> {
                   _taggedChildrenCard(counts)
                 else
                   _wholeClassCard(),
+
+                const SizedBox(height: 16),
+
+                // नवीन: PHOTO DATE
+                _photoDateCard(),
 
                 const SizedBox(height: 16),
 
@@ -1315,6 +1379,29 @@ class _PhotosScreenState extends State<PhotosScreen> {
               ],
             ),
           const SizedBox(height: 12),
+          // नवीन: tag केलेल्या कोणाला consent नसेल तर ते स्पष्ट सांगतो.
+          if (counts.keys.any(_noConsentNames.contains)) ...[
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFFF6EA),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: const Color(0xFFF5DDBB)),
+              ),
+              child: Text(
+                'Photo consent not given — will not receive: '
+                    '${(counts.keys.where(_noConsentNames.contains).toList()..sort()).join(', ')}',
+                style: const TextStyle(
+                  color: _warn,
+                  fontSize: 10,
+                  fontWeight: FontWeight.w700,
+                  height: 1.4,
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+          ],
           const Text(
             'Parents receive photos tagged with their child. '
                 'Please verify the tags before sharing.',
@@ -1344,8 +1431,9 @@ class _PhotosScreenState extends State<PhotosScreen> {
           Expanded(
             child: Text(
               'These photos will be shared with all '
-                  '${AppState.instance.totalChildren} children '
-                  'of ${AppState.instance.className}.',
+                  '${AppState.instance.totalChildren - _noConsentCount} children '
+                  'of ${AppState.instance.className}.'
+                  '${_noConsentCount > 0 ? '\n$_noConsentCount parent(s) have not allowed photos and will be skipped.' : ''}',
               style: const TextStyle(
                 color: Color(0xFF326A9E),
                 fontSize: 10,
@@ -1354,6 +1442,93 @@ class _PhotosScreenState extends State<PhotosScreen> {
               ),
             ),
           ),
+        ],
+      ),
+    );
+  }
+
+  // नवीन: फोटो / event ची तारीख निवडण्याचा card.
+  Widget _photoDateCard() {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFFE5ECE9)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Photo Date',
+            style: TextStyle(
+              color: _dark,
+              fontSize: 13,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            'Photos of an earlier day or event? Pick that date.',
+            style: TextStyle(color: _muted, fontSize: 10),
+          ),
+          const SizedBox(height: 10),
+          InkWell(
+            onTap: _pickPhotoDate,
+            borderRadius: BorderRadius.circular(12),
+            child: Container(
+              padding:
+              const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF5F8F6),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xFFE5ECE9)),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.calendar_month_rounded,
+                      color: _primary, size: 20),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      _isToday
+                          ? 'Today, ${_fmtDate(_photoDate)}'
+                          : _fmtDate(_photoDate),
+                      style: const TextStyle(
+                        color: _dark,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                  if (!_isToday)
+                    GestureDetector(
+                      onTap: () => setState(
+                              () => _photoDate = _dateOnly(DateTime.now())),
+                      child: const Padding(
+                        padding: EdgeInsets.only(right: 8),
+                        child: Text(
+                          'Today',
+                          style: TextStyle(
+                            color: _primary,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                    ),
+                  const Icon(Icons.chevron_right_rounded, color: _muted),
+                ],
+              ),
+            ),
+          ),
+          if (!_isToday) ...[
+            const SizedBox(height: 8),
+            Text(
+              'Parents will see these photos under ${_fmtDate(_photoDate)}.',
+              style: const TextStyle(color: _warn, fontSize: 10, height: 1.4),
+            ),
+          ],
         ],
       ),
     );

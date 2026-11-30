@@ -138,10 +138,12 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
         ),
       ),
     );
-    name.dispose();
-    email.dispose();
-    phone.dispose();
-    emp.dispose();
+    Future.delayed(const Duration(milliseconds: 500), () {
+      name.dispose();
+      email.dispose();
+      phone.dispose();
+      emp.dispose();
+    });
     if (result == null) return;
 
     try {
