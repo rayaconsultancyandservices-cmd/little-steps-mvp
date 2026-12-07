@@ -11,6 +11,7 @@ import 'parent_calendar_screen.dart';
 import 'parent_leave_screen.dart';
 import 'parent_message_screen.dart';
 import 'parent_notification_screen.dart';
+import 'parent_pickup_screen.dart';
 
 /// Colour palette of the Parent app (cream page background).
 /// parent_shell.dart also uses this, so the tabs match the Home screen.
@@ -229,7 +230,7 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
           _eventsCard(context, upcoming),
           _messageCard(context, lastMsg),
           _circularCard(s, latest),
-          if (s.child.pickupNote.trim().isNotEmpty) _pickupCard(s),
+          _pickupCard(context, s),
         ];
 
         return ListView(
@@ -1623,10 +1624,13 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
   // ---------------------------------------------------------------
   // 11. PICKUP INFO
   // ---------------------------------------------------------------
-  Widget _pickupCard(AppState s) {
+  Widget _pickupCard(BuildContext context, AppState s) {
+    final pickupNote = s.child.pickupNote.trim();
+
     return _card(
       color: ParentColors.tint,
       padding: const EdgeInsets.all(10),
+      onTap: () => _push(context, const ParentPickupScreen()),
       child: Row(
         children: [
           Container(
@@ -1645,7 +1649,7 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Text(
-                  'Pickup information',
+                  'Authorised pickup',
                   style: TextStyle(
                     fontSize: 11,
                     fontWeight: FontWeight.w900,
@@ -1654,7 +1658,9 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  s.child.pickupNote,
+                  pickupNote.isNotEmpty
+                      ? pickupNote
+                      : 'Manage people authorised to pick up your child.',
                   style: const TextStyle(
                     fontSize: 10.5,
                     height: 1.35,
@@ -1664,6 +1670,12 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
                 ),
               ],
             ),
+          ),
+          const SizedBox(width: 6),
+          const Icon(
+            Icons.chevron_right_rounded,
+            size: 19,
+            color: ParentColors.primary,
           ),
         ],
       ),
@@ -1794,6 +1806,7 @@ class _RoundButton extends StatelessWidget {
                   border: Border.all(color: Colors.white, width: 1.5),
                 ),
                 child: Text(
+
                   badge > 9 ? '9+' : '$badge',
                   style: const TextStyle(
                     fontSize: 8.5,

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
@@ -227,6 +228,8 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
               const SizedBox(height: 12),
               _buildPickup(child),
             ],
+            const SizedBox(height: 12),
+            _buildAuthorisedPickups(),
             const SizedBox(height: 12),
             _buildAttendance(),
             const SizedBox(height: 12),
@@ -822,6 +825,90 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
           color: dark,
           fontWeight: FontWeight.w600,
         ),
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------
+  // AUTHORISED PICKUP PERSONS (read-only for Teacher)
+  // ---------------------------------------------------------------
+  Widget _buildAuthorisedPickups() {
+    final ref = FirebaseFirestore.instance
+        .collection('students')
+        .doc(widget.studentId)
+        .collection('pickups')
+        .orderBy('createdAt', descending: true);
+
+    return _card(
+      title: 'Authorised pickup persons',
+      icon: Icons.directions_walk_rounded,
+      accent: const Color(0xFF7963C9),
+      child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+        stream: ref.snapshots(),
+        builder: (context, snapshot) {
+          if (snapshot.hasError) {
+            return const Text('Could not load authorised pickup details.',
+                style: TextStyle(fontSize: 12, color: muted));
+          }
+          if (!snapshot.hasData) {
+            return const Padding(
+              padding: EdgeInsets.all(12),
+              child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+            );
+          }
+          final docs = snapshot.data!.docs
+              .where((d) => (d.data()['status'] ?? 'active') == 'active')
+              .toList();
+          if (docs.isEmpty) {
+            return const Text('No authorised pickup persons added by parent yet.',
+                style: TextStyle(fontSize: 12, color: muted));
+          }
+          return Column(
+            children: docs.map((doc) {
+              final data = doc.data();
+              final name = (data['name'] ?? '').toString();
+              final relation = (data['relation'] ?? '').toString();
+              final phone = (data['phone'] ?? '').toString();
+              final photo = (data['photo'] ?? '').toString();
+              Uint8List? bytes;
+              try {
+                final comma = photo.indexOf(',');
+                if (photo.isNotEmpty) {
+                  bytes = base64Decode(comma >= 0 ? photo.substring(comma + 1) : photo);
+                }
+              } catch (_) {}
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: Row(
+                  children: [
+                    CircleAvatar(
+                      radius: 23,
+                      backgroundColor: const Color(0xFFEDE9FA),
+                      backgroundImage: bytes == null ? null : MemoryImage(bytes),
+                      child: bytes == null
+                          ? const Icon(Icons.person_outline, color: Color(0xFF7963C9))
+                          : null,
+                    ),
+                    const SizedBox(width: 11),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(name.isEmpty ? 'Unnamed person' : name,
+                              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: dark)),
+                          const SizedBox(height: 2),
+                          Text([relation, phone].where((v) => v.isNotEmpty).join(' · '),
+                              style: const TextStyle(fontSize: 11, color: muted)),
+                        ],
+                      ),
+                    ),
+                    const Icon(Icons.verified_user_outlined, size: 17, color: green),
+                  ],
+                ),
+              );
+            }).toList(),
+          );
+        },
       ),
     );
   }

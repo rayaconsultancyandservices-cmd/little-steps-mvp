@@ -19,6 +19,9 @@ const String _kLate = 'L';
 // आणि तो पुन्हा आपोआप Absent केला जात नाही. Parent ला पण हा शेरा दिसतो.
 const String _kCameOnLeave = 'Came despite approved leave';
 
+// नवीन: मंजूर रजेमुळे आपोआप भरला जाणारा Absent चा शेरा (reason).
+const String _kApprovedLeave = 'Approved leave';
+
 class _Student {
   _Student(this.id, this.name);
 
@@ -110,6 +113,24 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
     for (final e in AppState.instance.eventsOn(d)) {
       if (e.category.trim().toLowerCase() == 'holiday') return e;
     }
+    // नवीन: 'Holiday' category आणि event date असलेलं circular पाठवलं की ती तारीख
+    // आपोआप सुट्टी मानली जाते (Admin ने events मध्ये वेगळं टाकण्याची गरज नाही).
+    final now = DateTime.now();
+    for (final c in AppState.instance.circulars) {
+      final ed = c.eventDate;
+      if (ed == null) continue;
+      if (c.category.trim().toLowerCase() != 'holiday') continue;
+      final sch = c.scheduledFor; // अजून पाठवायचं (scheduled) असेल तर मोजत नाही
+      if (sch != null && sch.isAfter(now)) continue;
+      if (_dateOnly(ed) != d) continue;
+      return SchoolEvent(
+        id: c.id,
+        date: d,
+        title: c.title,
+        category: 'Holiday',
+        note: c.message,
+      );
+    }
     return null;
   }
 
@@ -189,6 +210,9 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
     super.initState();
     _rebuildStudents();
     AppState.instance.addListener(_sync);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _ensureLeaveAbsences(_selectedDay);
+    });
   }
 
   @override
@@ -226,10 +250,14 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
             leave != null &&
             savedReason != _kCameOnLeave;
 
-        if (presentButOnLeave || (!hasSaved && leave != null)) {
+        // नवीन: नोंद नाही, किंवा आधी Absent (कोणत्याही कारणाने) save झालेलं, पण
+        // त्या दिवशी रजा मंजूर आहे -> Teacher ला पुन्हा Absent / कारण भरावं लागत नाही.
+        final absentOnLeave = leave != null && (!hasSaved || saved == _kAbsent);
+
+        if (presentButOnLeave || absentOnLeave) {
           // 1) मंजूर रजा -> Absent (कारण: Approved leave).
           st.status = _kAbsent;
-          st.reason = 'Approved leave';
+          st.reason = _kApprovedLeave;
           st.leaveAuto = true;
         } else if (hasSaved) {
           // 2) आज आधीच save केलेला attendance (रजेशी विसंगत नसेल तर).
@@ -257,6 +285,76 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
       _rebuildStudents();
       if (!_isToday) _rebuildPast();
     });
+    // नवीन: रजा मंजूर झाली की त्या दिवसाची Absent (Approved leave) नोंद आपोआप save.
+    _ensureLeaveAbsences(_selectedDay);
+  }
+
+  // ---------------------------------------------------------------
+  // नवीन: मंजूर रजा -> Absent (Approved leave) आपोआप SAVE
+  // ---------------------------------------------------------------
+  /// ज्या (दिवस + मुलगा) साठी आधीच तपासून झालं ते पुन्हा तपासत नाही.
+  final Set<String> _leaveChecked = {};
+
+  /// त्या दिवशी (आज किंवा मागचा) ज्या मुलांची रजा मंजूर आहे, त्यांची
+  /// 'A' + 'Approved leave' नोंद Firestore मध्ये आपोआप ठेवतो — Teacher ला स्वतः
+  /// Absent mark करून कारण भरावं लागत नाही; Parent app ला पण तीच नोंद दिसते.
+  ///
+  /// सुरक्षितता: Firestore मधली आजची नोंद आधी वाचतो. Present / Late नोंद
+  /// (उदा. "रजा असूनही आला") असेल तर ती बदलत नाही. सुट्टी / शनिवार-रविवारी
+  /// काही लिहीत नाही.
+  Future<void> _ensureLeaveAbsences(DateTime day) async {
+    final d = _dateOnly(day);
+    final app = AppState.instance;
+    if (app.uid.isEmpty || app.classId.isEmpty) return;
+    if (d.isAfter(_dateOnly(DateTime.now()))) return;
+    if (d.weekday >= 6 || _holidayOn(d) != null) return;
+
+    final dayKey = AppState.dayKey(d);
+    final today = d == _dateOnly(DateTime.now());
+    final touchedIds = {
+      if (today)
+        for (final st in students)
+          if (st.touched) st.id,
+    };
+
+    final ids = <String>[];
+    for (final c in app.students) {
+      if (touchedIds.contains(c.id)) continue; // Teacher ने आत्ता स्वतः ठरवलंय
+      if (_approvedLeaveOn(c.id, d) == null) continue;
+      if (_leaveChecked.add('${dayKey}_${c.id}')) ids.add(c.id);
+    }
+    if (ids.isEmpty) return;
+
+    try {
+      final db = FirebaseFirestore.instance;
+      final batch = db.batch();
+      var writes = 0;
+      final now = DateTime.now();
+      for (final id in ids) {
+        final ref = db.collection('attendance').doc('${dayKey}_$id');
+        final snap = await ref.get();
+        final m = snap.data();
+        final status = (m?['status'] ?? '') as String;
+        final reason = (m?['reason'] ?? '') as String;
+        if (status == _kPresent || status == _kLate) continue;
+        if (status == _kAbsent && reason == _kApprovedLeave) continue;
+        batch.set(ref, {
+          'classId': app.classId,
+          'studentId': id,
+          'day': dayKey,
+          'week': AppState.weekKey(d),
+          'status': _kAbsent,
+          'reason': _kApprovedLeave,
+          'savedBy': app.uid,
+          'savedAt': Timestamp.fromDate(now),
+        });
+        writes++;
+      }
+      if (writes > 0) await batch.commit();
+    } catch (_) {
+      // आपोआप save झालं नाही तरी screen वर Absent (Approved leave) दिसतं;
+      // Teacher नेहमीप्रमाणे Save दाबू शकते.
+    }
   }
 
   // ---------------------------------------------------------------
@@ -376,11 +474,13 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
         ..reason = _pastReason[c.id];
       // नवीन: त्या दिवसाचा save केलेला record नसेल, पण त्या दिवशी रजा मंजूर
       // होती, तर Absent (Approved leave) दाखवतो. (फक्त पाहण्यासाठी)
-      if ((st.status == null || st.status!.isEmpty) &&
+      // बदल: आधी Absent save झालेलं असेल (कोणत्याही कारणाने) तरी रजा मंजूर असेल
+      // तर कारण 'Approved leave' दाखवतो. Present / Late नोंद बदलत नाही.
+      if ((st.status == null || st.status!.isEmpty || st.status == _kAbsent) &&
           _pastLoaded &&
           _approvedLeaveOn(c.id, _selectedDay) != null) {
         st.status = _kAbsent;
-        st.reason = 'Approved leave';
+        st.reason = _kApprovedLeave;
         st.leaveAuto = true;
       }
       _pastStudents.add(st);
@@ -475,6 +575,8 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
         _pastLoaded = true;
         _rebuildPast();
       });
+      // नवीन: त्या मागच्या दिवशी मंजूर रजा असलेल्यांची नोंद आपोआप ठेवतो.
+      _ensureLeaveAbsences(_selectedDay);
     } catch (e) {
       if (!mounted || token != _loadToken) return;
       setState(() {

@@ -1,4 +1,7 @@
 import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:cloud_firestore/cloud_firestore.dart';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -165,6 +168,8 @@ class _AdminStudentsScreenState extends State<AdminStudentsScreen> {
                 kv('Blood group', c.bloodGroup),
                 kv('Allergy / medical', c.allergyNote),
                 kv('Pickup note', c.pickupNote),
+                head('AUTHORISED PICKUP PERSONS'),
+                _authorisedPickupSection(c.id),
                 head('PARENT / GUARDIAN'),
                 kv('Name', c.parentName),
                 kv('Email', c.parentEmail),
@@ -203,6 +208,89 @@ class _AdminStudentsScreenState extends State<AdminStudentsScreen> {
       ),
     );
     if (action == 'edit') _openForm(existing: c);
+  }
+
+  Widget _authorisedPickupSection(String studentId) {
+    final query = FirebaseFirestore.instance
+        .collection('students')
+        .doc(studentId)
+        .collection('pickups')
+        .orderBy('createdAt', descending: true);
+
+    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      stream: query.snapshots(),
+      builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return const Padding(
+            padding: EdgeInsets.symmetric(vertical: 6),
+            child: Text('Could not load authorised pickup persons. Check Firestore rules.',
+                style: TextStyle(fontSize: 11, color: AdminColors.red)),
+          );
+        }
+        if (!snapshot.hasData) {
+          return const Padding(
+            padding: EdgeInsets.symmetric(vertical: 8),
+            child: Center(child: SizedBox(width: 18, height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2))),
+          );
+        }
+        final docs = snapshot.data!.docs
+            .where((d) => (d.data()['status'] ?? 'active') == 'active')
+            .toList();
+        if (docs.isEmpty) {
+          return const Padding(
+            padding: EdgeInsets.only(bottom: 6),
+            child: Text('No authorised pickup persons added by parent yet.',
+                style: TextStyle(fontSize: 11, color: AdminColors.muted)),
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: docs.map((doc) {
+            final data = doc.data();
+            final name = (data['name'] ?? '').toString();
+            final relation = (data['relation'] ?? '').toString();
+            final phone = (data['phone'] ?? '').toString();
+            final photo = (data['photo'] ?? '').toString();
+            Uint8List? bytes;
+            try {
+              final comma = photo.indexOf(',');
+              if (photo.isNotEmpty) {
+                bytes = base64Decode(comma >= 0 ? photo.substring(comma + 1) : photo);
+              }
+            } catch (_) {}
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 9),
+              child: Row(
+                children: [
+                  CircleAvatar(
+                    radius: 19,
+                    backgroundColor: AdminColors.purpleLight,
+                    backgroundImage: bytes == null ? null : MemoryImage(bytes),
+                    child: bytes == null
+                        ? const Icon(Icons.person_outline, size: 18, color: AdminColors.primary)
+                        : null,
+                  ),
+                  const SizedBox(width: 9),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(name.isEmpty ? 'Unnamed person' : name,
+                            style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AdminColors.dark)),
+                        Text([relation, phone].where((v) => v.isNotEmpty).join(' · '),
+                            style: const TextStyle(fontSize: 10.5, color: AdminColors.muted)),
+                      ],
+                    ),
+                  ),
+                  const Icon(Icons.verified_user_outlined, size: 16, color: AdminColors.green),
+                ],
+              ),
+            );
+          }).toList(),
+        );
+      },
+    );
   }
 
   Future<void> _bulkMove(List<ChildInfo> chosen) async {

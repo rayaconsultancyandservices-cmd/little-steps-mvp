@@ -179,9 +179,20 @@ class _TeacherLeaveScreenState extends State<TeacherLeaveScreen> {
         : '${AppState.shortDate(l.fromDate)} – ${AppState.shortDate(l.toDate)}'
         ' · ${l.days} days';
 
+    // बदल: Parent ची ओळ एकदाच बनवली; Pending मध्ये बटणांच्या वर,
+    // निर्णय झालेल्या card मध्ये "Change" बटणाच्या शेजारी (त्याच ओळीत) दाखवतो.
+    final Widget? parentLine = l.parentName.isEmpty
+        ? null
+        : Text(
+      'Parent: ${l.parentName} · ${AppState.relativeDay(l.createdAt)}',
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: const TextStyle(color: _muted, fontSize: 10),
+    );
+
     return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.all(13),
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.fromLTRB(13, 10, 13, 8),
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(15),
@@ -222,7 +233,7 @@ class _TeacherLeaveScreenState extends State<TeacherLeaveScreen> {
               ),
             ],
           ),
-          const SizedBox(height: 4),
+          const SizedBox(height: 2),
           Text(
             range,
             style: const TextStyle(
@@ -231,21 +242,13 @@ class _TeacherLeaveScreenState extends State<TeacherLeaveScreen> {
               fontWeight: FontWeight.w700,
             ),
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 4),
           Text(
             l.reason,
-            style: const TextStyle(color: _muted, fontSize: 11.5, height: 1.4),
+            style: const TextStyle(color: _muted, fontSize: 11.5, height: 1.3),
           ),
-          if (l.parentName.isNotEmpty) ...[
-            const SizedBox(height: 4),
-            Text(
-              'Parent: ${l.parentName} · '
-                  '${AppState.relativeDay(l.createdAt)}',
-              style: const TextStyle(color: _muted, fontSize: 10),
-            ),
-          ],
           if (l.teacherNote.isNotEmpty) ...[
-            const SizedBox(height: 6),
+            const SizedBox(height: 4),
             Text(
               'Your note: ${l.teacherNote}',
               style: const TextStyle(
@@ -255,8 +258,12 @@ class _TeacherLeaveScreenState extends State<TeacherLeaveScreen> {
               ),
             ),
           ],
-          const SizedBox(height: 10),
-          if (l.isPending)
+          if (l.isPending) ...[
+            if (parentLine != null) ...[
+              const SizedBox(height: 4),
+              parentLine,
+            ],
+            const SizedBox(height: 8),
             Row(
               children: [
                 Expanded(
@@ -265,6 +272,13 @@ class _TeacherLeaveScreenState extends State<TeacherLeaveScreen> {
                     style: OutlinedButton.styleFrom(
                       foregroundColor: _danger,
                       side: const BorderSide(color: _danger),
+                      minimumSize: const Size(0, 36),
+                      padding: const EdgeInsets.symmetric(vertical: 6),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      textStyle: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                      ),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(11),
                       ),
@@ -279,6 +293,13 @@ class _TeacherLeaveScreenState extends State<TeacherLeaveScreen> {
                     style: ElevatedButton.styleFrom(
                       backgroundColor: AppColors.primary,
                       foregroundColor: Colors.white,
+                      minimumSize: const Size(0, 36),
+                      padding: const EdgeInsets.symmetric(vertical: 6),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      textStyle: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                      ),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(11),
                       ),
@@ -287,18 +308,29 @@ class _TeacherLeaveScreenState extends State<TeacherLeaveScreen> {
                   ),
                 ),
               ],
-            )
-          else
-            Align(
-              alignment: Alignment.centerRight,
-              child: TextButton(
-                onPressed: () => _decide(l, !l.isApproved),
-                child: Text(
-                  l.isApproved ? 'Change to Declined' : 'Change to Approved',
-                  style: const TextStyle(fontSize: 11),
-                ),
-              ),
             ),
+          ] else ...[
+            const SizedBox(height: 2),
+            Row(
+              children: [
+                Expanded(child: parentLine ?? const SizedBox.shrink()),
+                TextButton(
+                  onPressed: () => _decide(l, !l.isApproved),
+                  style: TextButton.styleFrom(
+                    minimumSize: const Size(0, 28),
+                    padding:
+                    const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  child: Text(
+                    l.isApproved ? 'Change to Declined' : 'Change to Approved',
+                    style: const TextStyle(fontSize: 11),
+                  ),
+                ),
+              ],
+            ),
+          ],
         ],
       ),
     );

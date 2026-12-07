@@ -180,9 +180,10 @@ class _AdminDiaryScreenState extends State<AdminDiaryScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               ErrorBanner(s.lastError),
-              Wrap(
-                spacing: 14,
-                runSpacing: 14,
+              // बदल: आधी Wrap वापरला होता; StatCard ची width double.infinity असल्याने
+              // प्रत्येक card पूर्ण ओळ घेत होता. आता _StatCardRow वापरतो, म्हणजे
+              // मोठ्या screen वर तिन्ही cards एकाच ओळीत, सारख्या size चे दिसतात.
+              _StatCardRow(
                 children: [
                   StatCard(
                     icon: Icons.menu_book_rounded,
@@ -254,6 +255,61 @@ class _AdminDiaryScreenState extends State<AdminDiaryScreen> {
               ),
             ],
           ),
+        );
+      },
+    );
+  }
+}
+
+/// Summary cards ची एकच ओळ: सर्व cards ची width आणि height सारखी.
+///  - रुंद screen (>= 900 px): सर्व cards एकाच ओळीत
+///  - मध्यम (>= 640 px): एका ओळीत 3, मग उरलेले खाली
+///  - लहान (>= 420 px): एका ओळीत 2
+///  - अगदी लहान: एका ओळीत 1
+class _StatCardRow extends StatelessWidget {
+  const _StatCardRow({required this.children});
+
+  final List<Widget> children;
+
+  static const double _gap = 14;
+
+  int _columns(double width) {
+    if (width >= 900) return children.length;
+    if (width >= 640) return 3;
+    if (width >= 420) return 2;
+    return 1;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (children.isEmpty) return const SizedBox.shrink();
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final cols = _columns(constraints.maxWidth).clamp(1, children.length).toInt();
+
+        return Column(
+          children: [
+            for (var i = 0; i < children.length; i += cols)
+              Padding(
+                padding: EdgeInsets.only(top: i == 0 ? 0 : _gap),
+                child: IntrinsicHeight(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (var j = 0; j < cols; j++) ...[
+                        if (j > 0) const SizedBox(width: _gap),
+                        Expanded(
+                          child: i + j < children.length
+                              ? children[i + j]
+                              : const SizedBox.shrink(),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+          ],
         );
       },
     );

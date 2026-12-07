@@ -131,6 +131,61 @@ class _AdminPhotosScreenState extends State<AdminPhotosScreen> {
     );
   }
 
+  /// बदल: Card वरचा फोटो — दिलेल्या जागेत पूर्ण भरतो (width/height ठरलेली नसते),
+  /// म्हणून १ फोटो असो वा २, सर्व cards ची फोटोची उंची सारखीच राहते.
+  Widget _coverThumb(AdminPhoto p, {int extra = 0}) {
+    final box = BoxDecoration(
+      color: AdminColors.border,
+      borderRadius: BorderRadius.circular(12),
+    );
+
+    Widget image;
+    if (p.url.isEmpty) {
+      image = Container(
+        decoration: box,
+        child: const Center(
+          child: Icon(Icons.image_not_supported_outlined,
+              color: AdminColors.muted),
+        ),
+      );
+    } else {
+      image = Image.network(
+        p.url,
+        fit: BoxFit.cover,
+        errorBuilder: (_, __, ___) => Container(
+          decoration: box,
+          child: const Center(
+            child: Icon(Icons.broken_image_outlined, color: AdminColors.muted),
+          ),
+        ),
+      );
+    }
+
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(12),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          image,
+          // २ पेक्षा जास्त फोटो असतील तर उरलेल्यांची संख्या (+1, +2 ...).
+          if (extra > 0)
+            Container(
+              color: Colors.black.withValues(alpha: 0.45),
+              alignment: Alignment.center,
+              child: Text(
+                '+$extra',
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 20,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
@@ -253,21 +308,37 @@ class _AdminPhotosScreenState extends State<AdminPhotosScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // बदल: फोटोंची जागा नेहमी सारखी (width = card ची आतली रुंदी, उंची 112).
+          // आधी १ फोटो असेल तर 236x236 चा मोठा फोटो येत होता आणि तो card च्या
+          // आतल्या रुंदीपेक्षा (234 px) मोठा असल्याने "RIGHT OVERFLOWED BY 2.0 PIXELS"
+          // येत होतं. आता १ फोटो = पूर्ण रुंदीचा, २+ फोटो = अर्धे-अर्धे; उंची तीच.
           InkWell(
             onTap: () => _open(b),
-            child: Row(
-              children: [
-                for (final p in b.photos.take(2)) ...[
-                  _thumb(p, b.photos.length == 1 ? 236 : 112),
-                  if (p != b.photos.take(2).last) const SizedBox(width: 8),
+            borderRadius: BorderRadius.circular(12),
+            child: SizedBox(
+              height: 112,
+              width: double.infinity,
+              child: Row(
+                children: [
+                  for (var i = 0; i < b.photos.length && i < 2; i++) ...[
+                    if (i > 0) const SizedBox(width: 8),
+                    Expanded(
+                      child: _coverThumb(
+                        b.photos[i],
+                        extra: (i == 1 && b.photos.length > 2)
+                            ? b.photos.length - 2
+                            : 0,
+                      ),
+                    ),
+                  ],
                 ],
-              ],
+              ),
             ),
           ),
           const SizedBox(height: 10),
           Text(
             b.first.caption.isEmpty ? '(no caption)' : b.first.caption,
-            maxLines: 2,
+            maxLines: 1, // बदल: सर्व cards ची उंची सारखी ठेवण्यासाठी 1 ओळ
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
           ),

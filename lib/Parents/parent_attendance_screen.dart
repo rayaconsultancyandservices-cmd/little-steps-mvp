@@ -93,6 +93,26 @@ class _ParentAttendanceScreenState extends State<ParentAttendanceScreen> {
         map.putIfAbsent(_dateOnly(e.date), () => e);
       }
     }
+    // नवीन: 'Holiday' category आणि event date असलेलं circular आलं की ती तारीख
+    // आपोआप सुट्टी (Holiday) म्हणून दिसते — attendance मध्ये Absent मोजली जात नाही.
+    final now = DateTime.now();
+    for (final c in s.circulars) {
+      final ed = c.eventDate;
+      if (ed == null) continue;
+      if (c.category.trim().toLowerCase() != 'holiday') continue;
+      final sch = c.scheduledFor; // अजून पाठवायचं (scheduled) असेल तर मोजत नाही
+      if (sch != null && sch.isAfter(now)) continue;
+      map.putIfAbsent(
+        _dateOnly(ed),
+            () => SchoolEvent(
+          id: c.id,
+          date: _dateOnly(ed),
+          title: c.title,
+          category: 'Holiday',
+          note: c.message,
+        ),
+      );
+    }
     return map;
   }
 
@@ -117,12 +137,16 @@ class _ParentAttendanceScreenState extends State<ParentAttendanceScreen> {
                   .toList();
 
               // ----- या महिन्याची हजेरी -----
-              final days = history
+              // नवीन: ज्या दिवशी Teacher ने रजा मंजूर (Approved) केली आहे, त्या दिवशीची
+              // 'A' नोंद लाल Absent नसून "Leave" म्हणून दाखवतो आणि Present / Absent
+              // टक्केवारीत मोजत नाही. (Declined / Pending रजेचा दिवस लाल Absent राहतो.)
+              final monthRows = history
                   .where((d) =>
               d.date.year == _month.year &&
                   d.date.month == _month.month &&
                   _valid(d.status))
                   .toList();
+              final days = monthRows.where((d) => !_excused(s, d)).toList();
               final present = days.where((d) => d.status == 'P').length;
               final late = days.where((d) => d.status == 'L').length;
               final absent = days.where((d) => d.status == 'A').length;
@@ -131,8 +155,9 @@ class _ParentAttendanceScreenState extends State<ParentAttendanceScreen> {
               total == 0 ? 0 : ((present + late) * 100 ~/ total);
 
               // ----- आतापर्यंतची एकूण हजेरी + streak -----
-              final everything =
-              history.where((d) => _valid(d.status)).toList();
+              final everything = history
+                  .where((d) => _valid(d.status) && !_excused(s, d))
+                  .toList();
               final everAttended = everything
                   .where((d) => d.status == 'P' || d.status == 'L')
                   .length;
@@ -141,6 +166,7 @@ class _ParentAttendanceScreenState extends State<ParentAttendanceScreen> {
                   : (everAttended * 100 ~/ everything.length);
               var streak = 0;
               for (final d in history) {
+                if (_excused(s, d)) continue; // मंजूर रजा streak तोडत नाही
                 if (d.status == 'P' || d.status == 'L') {
                   streak++;
                 } else if (d.status == 'A') {
@@ -152,7 +178,7 @@ class _ParentAttendanceScreenState extends State<ParentAttendanceScreen> {
                 for (final d in days) d.date.day: d,
               };
               final shown = _filter == null
-                  ? days
+                  ? monthRows
                   : days.where((d) => d.status == _filter).toList();
 
               return GestureDetector(
@@ -192,17 +218,17 @@ class _ParentAttendanceScreenState extends State<ParentAttendanceScreen> {
                           // या महिन्यातील रजेचे अर्ज
                           ..._leaveSection(s),
                           _title('Daily record'),
-                          if (days.isNotEmpty) ...[
-                            _filters(days.length, present, late, absent),
+                          if (monthRows.isNotEmpty) ...[
+                            _filters(monthRows.length, present, late, absent),
                             const SizedBox(height: 10),
                           ],
-                          if (days.isEmpty)
+                          if (monthRows.isEmpty)
                             _empty('No attendance marked in this month yet.')
                           else if (shown.isEmpty)
                             _empty(
                                 'No ${_label(_filter!).toLowerCase()} days this month.')
                           else
-                            for (final d in shown) _dayRow(d),
+                            for (final d in shown) _dayRow(d, excused: _excused(s, d)),
                           const SizedBox(height: 6),
                           _applyLeave(context),
                         ],
@@ -558,15 +584,30 @@ class _ParentAttendanceScreenState extends State<ParentAttendanceScreen> {
 
   // ---------- month calendar ----------
   /// त्या दिवशी लागू असलेली (declined नसलेली) रजा, नसेल तर null.
+  /// बदल: त्या दिवशी Approved रजा असेल तर तिलाच प्राधान्य, नाहीतर Pending रजा.
   LeaveRequest? _leaveOn(AppState s, DateTime day) {
+    LeaveRequest? pending;
     for (final l in s.leaves) {
       if (l.isDeclined) continue;
       final f = DateTime(l.fromDate.year, l.fromDate.month, l.fromDate.day);
       final t = DateTime(l.toDate.year, l.toDate.month, l.toDate.day);
-      if (!day.isBefore(f) && !day.isAfter(t)) return l;
+      if (!day.isBefore(f) && !day.isAfter(t)) {
+        if (l.isApproved) return l;
+        pending ??= l;
+      }
     }
-    return null;
+    return pending;
   }
+
+  /// नवीन: त्या दिवशी Teacher ने मंजूर केलेली रजा असेल तर ती, नसेल तर null.
+  LeaveRequest? _approvedLeaveOn(AppState s, DateTime day) {
+    final l = _leaveOn(s, day);
+    return (l != null && l.isApproved) ? l : null;
+  }
+
+  /// नवीन: 'A' (Absent) नोंद असलेला दिवस, ज्यावर मंजूर रजा आहे => Leave.
+  bool _excused(AppState s, AttendanceDay d) =>
+      d.status == 'A' && _approvedLeaveOn(s, _dateOnly(d.date)) != null;
 
   Widget _calendar(AppState s, Map<int, AttendanceDay> byDay,
       Map<DateTime, SchoolEvent> holidays) {
@@ -1050,8 +1091,13 @@ class _ParentAttendanceScreenState extends State<ParentAttendanceScreen> {
   }
 
   // ---------- one day ----------
-  Widget _dayRow(AttendanceDay d) {
-    final fg = _fg(d.status);
+  Widget _dayRow(AttendanceDay d, {bool excused = false}) {
+    // बदल: मंजूर रजेचा दिवस Leave रंगात (calendar प्रमाणे), लाल Absent नाही.
+    final fg = excused ? ParentColors.primary : _fg(d.status);
+    final badgeBg = excused ? ParentColors.tintStrong : _bg(d.status);
+    final badgeIcon =
+    excused ? Icons.event_available_rounded : _icon(d.status);
+    final badgeLabel = excused ? 'Leave' : _label(d.status);
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.all(12),
@@ -1123,16 +1169,16 @@ class _ParentAttendanceScreenState extends State<ParentAttendanceScreen> {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
             decoration: BoxDecoration(
-              color: _bg(d.status),
+              color: badgeBg,
               borderRadius: BorderRadius.circular(20),
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(_icon(d.status), size: 13, color: fg),
+                Icon(badgeIcon, size: 13, color: fg),
                 const SizedBox(width: 4),
                 Text(
-                  _label(d.status),
+                  badgeLabel,
                   style: TextStyle(
                     fontSize: 10.5,
                     fontWeight: FontWeight.w800,
@@ -1204,6 +1250,7 @@ class _ParentAttendanceScreenState extends State<ParentAttendanceScreen> {
       ),
     );
   }
+
 
   Widget _empty(String text) => Padding(
     padding: const EdgeInsets.symmetric(vertical: 30),
