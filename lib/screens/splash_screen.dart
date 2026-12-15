@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../config/app_config.dart';
 import '../services/auth_service.dart';
@@ -50,13 +51,19 @@ class _SplashScreenState extends State<SplashScreen>
   void initState() {
     super.initState();
 
+    // बदल: AnimationBehavior.preserve — phone मध्ये "Remove animations" /
+    // battery-saver चालू असलं तरी splash पूर्ण वेळ (4.3 s) दिसतो.
     _scene = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 3400),
+      animationBehavior: AnimationBehavior.preserve,
     )..forward();
 
-    _loading = AnimationController(vsync: this, duration: splashTime)
-      ..forward().whenComplete(_goNext);
+    _loading = AnimationController(
+      vsync: this,
+      duration: splashTime,
+      animationBehavior: AnimationBehavior.preserve,
+    )..forward().whenComplete(_goNext);
 
     _brandOpacity = CurvedAnimation(
       parent: _scene,
@@ -75,8 +82,23 @@ class _SplashScreenState extends State<SplashScreen>
     );
   }
 
+  bool _gone = false;
+
   Future<void> _goNext() async {
-    if (!mounted) return;
+    if (!mounted || _gone) return;
+    _gone = true;
+
+    // बदल: App नवीन install केल्यावर (पहिल्यांदा उघडल्यावर) जुना Firebase
+    // session (reinstall/backup मधून परत आलेला) असेल तर तो काढतो, म्हणजे
+    // Splash -> Login -> Dashboard हाच flow दिसतो.
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (prefs.getBool('teacher_installed') != true) {
+        await AuthService.signOut();
+        await prefs.setBool('teacher_installed', true);
+      }
+    } catch (_) {}
+
     // आधी login केलेला असेल तर थेट home, नाहीतर login screen.
     final loggedIn = await AuthService.restoreSession('teacher');
     if (!mounted) return;
