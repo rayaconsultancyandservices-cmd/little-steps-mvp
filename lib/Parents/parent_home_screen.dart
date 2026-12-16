@@ -1,11 +1,18 @@
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 
 import '../state/app_state.dart';
 import '../widgets/parent_widgets.dart';
+import 'parent_attendance_screen.dart' show ParentAttendanceScreen;
 import 'parent_calendar_screen.dart';
-import 'parent_child_profile_screen.dart';
+import 'parent_leave_screen.dart' show ParentLeaveScreen;
 import 'parent_message_screen.dart';
 import 'parent_notification_screen.dart';
+import 'parent_pickup_screen.dart' show ParentPickupScreen;
+import 'parent_scan_screen.dar.dart';
 
 /// Colour palette of the Parent app (cream page background).
 /// parent_shell.dart also uses this, so the tabs match the Home screen.
@@ -59,6 +66,29 @@ class ParentPageBackground extends StatelessWidget {
   }
 }
 
+/// नवीन: School ने दिलेला payment चा निकाल (verified / rejected) — notification साठी.
+class _PayResult {
+  const _PayResult({
+    required this.id,
+    required this.title,
+    required this.amount,
+    required this.status,
+    required this.note,
+    required this.at,
+  });
+
+  final String id;
+  final String title;
+  final int amount;
+
+  /// verified | rejected
+  final String status;
+  final String note;
+  final DateTime at;
+
+  bool get verified => status == 'verified';
+}
+
 /// P1 · Parent Home (light-blue redesign)
 class ParentHomeScreen extends StatefulWidget {
   const ParentHomeScreen({
@@ -67,7 +97,7 @@ class ParentHomeScreen extends StatefulWidget {
     required this.onLogout,
   });
 
-  final ValueChanged<int> onNavigate; // 0 Home, 1 Photos, 2 Diary, 3 Circulars, 4 Fees
+  final ValueChanged<int> onNavigate; // 0 Home, 1 Photos, 2 Diary, 3 Circulars, 4 Fees, 5 Messages
   final VoidCallback onLogout;
 
   @override
@@ -88,16 +118,66 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
       duration: const Duration(milliseconds: 1500),
       animationBehavior: AnimationBehavior.preserve,
     )..forward();
+    _startPayWatch();
   }
 
   @override
   void dispose() {
+    _paySub?.cancel();
     _intro.dispose();
     super.dispose();
   }
 
-  void _push(BuildContext context, Widget page) {
-    Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
+  // ---------------------------------------------------------------
+  // नवीन: payment request चा निकाल (Teacher / Admin ने Verify किंवा Reject केल्यावर)
+  // ---------------------------------------------------------------
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _paySub;
+  String _payChildId = '';
+  List<_PayResult> _payResults = [];
+
+  void _startPayWatch() {
+    final id = AppState.instance.child.id;
+    if (id.isEmpty || id == _payChildId) return;
+    _paySub?.cancel();
+    _payChildId = id;
+    _paySub = FirebaseFirestore.instance
+        .collection('students')
+        .doc(id)
+        .collection('payments')
+        .snapshots()
+        .listen(
+          (snap) {
+        final list = <_PayResult>[];
+        for (final d in snap.docs) {
+          final x = d.data();
+          final st = (x['status'] ?? '').toString();
+          if (st != 'verified' && st != 'rejected') continue;
+          final r = x['reviewedAt'];
+          final c = x['createdAt'];
+          final at = r is Timestamp
+              ? r.toDate()
+              : (c is Timestamp ? c.toDate() : DateTime.now());
+          final amt = x['amount'];
+          list.add(_PayResult(
+            id: d.id,
+            title: (x['title'] ?? '').toString(),
+            amount: amt is num ? amt.toInt() : 0,
+            status: st,
+            note: (x['note'] ?? '').toString().trim(),
+            at: at,
+          ));
+        }
+        list.sort((a, b) => b.at.compareTo(a.at));
+        if (mounted) setState(() => _payResults = list);
+      },
+      // rules / network चुकले तरी Home चालू राहतो (फक्त ही सूचना येत नाही).
+      onError: (Object _) {},
+    );
+  }
+
+  Future<void> _push(BuildContext context, Widget page) {
+    return Navigator.of(context)
+        .push(MaterialPageRoute<void>(builder: (_) => page));
   }
 
   // ---------------------------------------------------------------
@@ -109,8 +189,12 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
       animation: AppState.instance,
       builder: (context, _) {
         final s = AppState.instance;
+        if (s.child.id.isNotEmpty && s.child.id != _payChildId) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _startPayWatch();
+          });
+        }
         final now = DateTime.now();
-        final todayPhotos = s.childPhotosOn(now);
         final post = s.diaryFor(now);
         final circulars = s.visibleCirculars;
         final latest = circulars.isEmpty ? null : circulars.first;
@@ -121,22 +205,22 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
             .where((e) => !e.date.isBefore(today))
             .take(3)
             .toList();
-        final msgs = s.thread(s.child.parentName);
+        final msgs = s.thread(s.child.id);
         final lastMsg = msgs.isEmpty ? null : msgs.last;
 
         final sections = <Widget>[
           _header(context, s, notifs),
+          // बदल: Hero card आता tap करता येत नाही (Attendance आता quick-action मधून उघडतो).
           _heroCard(s),
-          _glance(s, todayPhotos.length, post != null),
-          _quickActions(context, due != null),
+          _quickActions(context, due != null, s.unreadMessages > 0),
           if (s.pendingAckCount > 0) _ackBanner(s.pendingAckCount),
           if (due != null) _feeBanner(due, today),
-          _photosCard(s, todayPhotos),
+          _photosCard(s),
           _diaryCard(post),
           _eventsCard(context, upcoming),
           _messageCard(context, lastMsg),
           _circularCard(s, latest),
-          if (s.child.pickupNote.trim().isNotEmpty) _pickupCard(s),
+          _pickupCard(context, s),
         ];
 
         return ListView(
@@ -162,25 +246,67 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
   // ---------------------------------------------------------------
   List<ParentNotifItem> _notifs(AppState s) {
     final now = DateTime.now();
+    final ymd = AppState.dayKey(now);
     final out = <ParentNotifItem>[];
-    if (s.diaryFor(now) != null) {
-      out.add(const ParentNotifItem(
-          Icons.menu_book_rounded, 'Today’s class diary is published.', 2));
+
+    // Teacher चे न वाचलेले messages (आधी notifications मध्ये येत नव्हते).
+    final unreadMsgs = s.unreadMessages;
+    if (unreadMsgs > 0) {
+      final msgs = s.thread(s.child.id);
+      final lastId = msgs.isEmpty ? '' : msgs.last.id;
+      out.add(ParentNotifItem(
+        Icons.chat_bubble_rounded,
+        unreadMsgs == 1
+            ? 'You have 1 new message from the teacher.'
+            : 'You have $unreadMsgs new messages from the teacher.',
+        5,
+      ));
     }
-    if (s.childPhotosOn(now).isNotEmpty) {
-      out.add(ParentNotifItem(Icons.photo_library_rounded,
-          'New photos of ${s.child.firstName} were shared.', 1));
+    if (s.diaryFor(now) != null) {
+      out.add(ParentNotifItem(
+        Icons.menu_book_rounded,
+        'Today’s class diary is published.',
+        2,
+      ));
+    }
+    final photoCount = s.childPhotosOn(now).length;
+    if (photoCount > 0) {
+      out.add(ParentNotifItem(
+        Icons.photo_library_rounded,
+        'New photos of ${s.child.firstName} were shared.',
+        1,
+      ));
     }
     for (final c in s.visibleCirculars.where(s.isNewCircular).take(3)) {
-      out.add(ParentNotifItem(Icons.campaign_rounded, 'New circular: ${c.title}', 3));
+      out.add(ParentNotifItem(
+        Icons.campaign_rounded,
+        'New circular: ${c.title}',
+        3,
+      ));
     }
     final due = s.nextDueFee;
     if (due != null) {
       final date = due.dueDate == null
           ? ''
           : ' due by ${AppState.shortDate(due.dueDate!)}';
-      out.add(ParentNotifItem(Icons.currency_rupee_rounded,
-          '${due.title} ${rupees(due.amount)}$date.', 4));
+      out.add(ParentNotifItem(
+        Icons.currency_rupee_rounded,
+        '${due.title} ${rupees(due.amount)}$date.',
+        4,
+      ));
+    }
+    // नवीन: payment चा निकाल (गेल्या 30 दिवसांतले, जास्तीत जास्त 3).
+    final recent = now.subtract(const Duration(days: 30));
+    for (final p in _payResults.where((p) => p.at.isAfter(recent)).take(3)) {
+      final what = p.title.isEmpty ? '' : ' for ${p.title}';
+      out.add(ParentNotifItem(
+        p.verified ? Icons.verified_rounded : Icons.cancel_rounded,
+        p.verified
+            ? 'Your payment of ${rupees(p.amount)}$what was verified by the school.'
+            : 'Your payment request of ${rupees(p.amount)}$what could not be verified.'
+            '${p.note.isEmpty ? '' : ' School note: ${p.note}'}',
+        4,
+      ));
     }
     return out;
   }
@@ -582,85 +708,9 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
   }
 
   // ---------------------------------------------------------------
-  // 3. TODAY AT A GLANCE
-  // ---------------------------------------------------------------
-  Widget _glance(AppState s, int photoCount, bool diaryDone) {
-    Widget stat(IconData icon, String value, String label, int tab,
-        {bool highlight = false}) {
-      return Expanded(
-        child: _Tap(
-          onTap: () => widget.onNavigate(tab),
-          child: Container(
-            padding: const EdgeInsets.fromLTRB(10, 9, 10, 9),
-            decoration: _cardDecoration(),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                Container(
-                  width: 26,
-                  height: 26,
-                  decoration: BoxDecoration(
-                    color: highlight
-                        ? ParentColors.primary
-                        : ParentColors.tint,
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Icon(icon,
-                      size: 14,
-                      color: highlight ? Colors.white : ParentColors.primary),
-                ),
-                const SizedBox(height: 7),
-                FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: Alignment.center,
-                  child: Text(
-                    value,
-                    style: const TextStyle(
-                      fontSize: 14.5,
-                      fontWeight: FontWeight.w900,
-                      color: ParentColors.dark,
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 1),
-                Text(
-                  label,
-                  textAlign: TextAlign.center,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 9.5,
-                    color: ParentColors.muted,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      );
-    }
-
-    final unread = s.unreadCircularCount;
-    return Row(
-      children: [
-        stat(Icons.photo_library_rounded, '$photoCount', 'Photos today', 1,
-            highlight: photoCount > 0),
-        const SizedBox(width: 8),
-        stat(Icons.menu_book_rounded, diaryDone ? 'Published' : 'Pending',
-            'Class diary', 2,
-            highlight: diaryDone),
-        const SizedBox(width: 8),
-        stat(Icons.campaign_rounded, '$unread', 'New circulars', 3,
-            highlight: unread > 0),
-      ],
-    );
-  }
-
-  // ---------------------------------------------------------------
   // 4. QUICK ACTIONS
   // ---------------------------------------------------------------
-  Widget _quickActions(BuildContext context, bool feeDue) {
+  Widget _quickActions(BuildContext context, bool feeDue, bool msgUnread) {
     Widget item(IconData icon, String label, VoidCallback onTap,
         {bool dot = false}) {
       return Expanded(
@@ -723,13 +773,23 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
                 () => _push(context, const ParentCalendarScreen())),
         const SizedBox(width: 8),
         item(Icons.chat_bubble_rounded, 'Message',
-                () => _push(context, const ParentMessageScreen())),
+                () => _push(context, const ParentMessageScreen()),
+            dot: msgUnread),
         const SizedBox(width: 8),
-        item(Icons.person_rounded, 'Profile',
-                () => _push(context, const ParentChildProfileScreen())),
+        // बदल: तिसरा tab 'Profile' ऐवजी 'Attendance' (Profile bottom bar मध्ये आहेच).
+        item(Icons.how_to_reg_rounded, 'Attendance',
+                () => _push(context, const ParentAttendanceScreen())),
         const SizedBox(width: 8),
         item(Icons.currency_rupee_rounded, 'Fees', () => widget.onNavigate(4),
             dot: feeDue),
+        // नवीन: रजेचा अर्ज
+        const SizedBox(width: 8),
+        item(Icons.event_busy_rounded, 'Leave',
+                () => _push(context, const ParentLeaveScreen())),
+        // नवीन: QR स्कॅन (Scan & Learn)
+        const SizedBox(width: 8),
+        item(Icons.qr_code_scanner_rounded, 'Scan',
+                () => _push(context, const ParentScanScreen())),
       ],
     );
   }
@@ -876,62 +936,171 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
   // ---------------------------------------------------------------
   // 6. PHOTOS
   // ---------------------------------------------------------------
-  Widget _photosCard(AppState s, List<SharedPhoto> photos) {
+  // नवीन: तारखेनुसार गट (date-wise groups). आजचे फोटो नसले तरी मागचे फोटो
+  // तारखेच्या label सह दिसतात, उदा. "29/11/2026 · 3 photos".
+  static const int _maxDateGroups = 10; // Home वर जास्तीत जास्त इतक्या तारखा
+  static const double _tileSize = 128;
+
+  String _fmtDate(DateTime d) =>
+      '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year}';
+
+  /// photoBatches (नवीन आधी) मधून तारखेनुसार फोटो गोळा करतो.
+  List<({DateTime day, List<SharedPhoto> photos})> _photoGroups(AppState s) {
+    final order = <String>[];
+    final days = <String, DateTime>{};
+    final map = <String, List<SharedPhoto>>{};
+    for (final b in s.photoBatches) {
+      final key = AppState.dayKey(b.sentAt);
+      if (!map.containsKey(key)) {
+        order.add(key);
+        days[key] = DateTime(b.sentAt.year, b.sentAt.month, b.sentAt.day);
+        map[key] = <SharedPhoto>[];
+      }
+      map[key]!.addAll(b.photos);
+    }
+    return [
+      for (final k in order) (day: days[k]!, photos: map[k]!),
+    ];
+  }
+
+  Widget _photosCard(AppState s) {
+    final groups = _photoGroups(s).take(_maxDateGroups).toList();
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+
     return _card(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           _sectionTitle(
             Icons.photo_library_rounded,
-            'Photos of ${s.child.firstName} · Today',
+            'Photos of ${s.child.firstName}',
             action: 'See all',
             onAction: () => widget.onNavigate(1),
           ),
-          if (photos.isEmpty)
-            _emptyNote(Icons.image_outlined, 'No photos shared today yet.')
+          if (groups.isEmpty)
+            _emptyNote(Icons.image_outlined, 'No photos shared yet.')
           else
-            Row(
-              children: [
-                for (var i = 0; i < photos.take(3).length; i++) ...[
-                  if (i > 0) const SizedBox(width: 6),
-                  Expanded(
-                    child: AspectRatio(
-                      aspectRatio: 1,
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          PhotoTile(
-                            colorIndex: photos[i].colorIndex,
-                            onTap: () => widget.onNavigate(1),
-                          ),
-                          if (i == 2 && photos.length > 3)
-                            IgnorePointer(
-                              child: Container(
-                                decoration: BoxDecoration(
-                                  color: ParentColors.dark
-                                      .withValues(alpha: .55),
-                                  borderRadius: BorderRadius.circular(14),
-                                ),
-                                alignment: Alignment.center,
-                                child: Text(
-                                  '+${photos.length - 3}',
-                                  style: const TextStyle(
-                                    fontSize: 15.5,
-                                    fontWeight: FontWeight.w900,
-                                    color: Colors.white,
-                                  ),
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ],
+          // बदल: सर्व तारखा एकाच आडव्या (horizontal) ओळीत. प्रत्येक तारखेसाठी
+          // फक्त एकच फोटो (cover) — त्यावर तारीख आणि त्या तारखेचे एकूण फोटो.
+            SizedBox(
+              height: _tileSize,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                physics: const BouncingScrollPhysics(),
+                itemCount: groups.length,
+                separatorBuilder: (_, __) => const SizedBox(width: 8),
+                itemBuilder: (context, i) => _photoDateTile(
+                  groups[i].day,
+                  groups[i].photos,
+                  groups[i].day == today,
+                ),
+              ),
             ),
         ],
       ),
+    );
+  }
+
+  /// एका तारखेचा एक tile: पहिला फोटो + त्यावर "Today / 29/11/2026" आणि "3 photos".
+  Widget _photoDateTile(DateTime day, List<SharedPhoto> photos, bool isToday) {
+    final count = photos.length;
+    return GestureDetector(
+      onTap: () => widget.onNavigate(1),
+      child: SizedBox(
+        width: _tileSize,
+        height: _tileSize,
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(14),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              _photoThumb(photos.first),
+              // खालचा गडद gradient — मजकूर नीट वाचता यावा म्हणून.
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: Container(
+                  padding: const EdgeInsets.fromLTRB(8, 18, 8, 8),
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        ParentColors.dark.withValues(alpha: 0),
+                        ParentColors.dark.withValues(alpha: .78),
+                      ],
+                    ),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        isToday ? 'Today' : _fmtDate(day),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w900,
+                          color: Colors.white,
+                        ),
+                      ),
+                      const SizedBox(height: 1),
+                      Text(
+                        '$count ${count == 1 ? 'photo' : 'photos'}',
+                        style: const TextStyle(
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w700,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  // Teacher चा फोटो 'data:image/jpeg;base64,...' (Spark plan) किंवा http link असू शकतो.
+  // फोटो नसेल / उघडला नाही तर आधीचा रंगीत placeholder दाखवतो.
+  static final Map<String, Uint8List> _thumbCache = {};
+
+  Widget _photoThumb(SharedPhoto p) {
+    final placeholder = PhotoTile(colorIndex: p.colorIndex);
+    final u = p.url;
+    if (u == null || u.isEmpty) return placeholder;
+
+    if (u.startsWith('data:')) {
+      Uint8List? bytes = _thumbCache[u];
+      if (bytes == null) {
+        try {
+          bytes = UriData.parse(u).contentAsBytes();
+          if (_thumbCache.length > 40) _thumbCache.clear();
+          _thumbCache[u] = bytes;
+        } catch (_) {
+          return placeholder;
+        }
+      }
+      return Image.memory(
+        bytes,
+        fit: BoxFit.cover,
+        gaplessPlayback: true,
+        errorBuilder: (_, __, ___) => placeholder,
+      );
+    }
+
+    return Image.network(
+      u,
+      fit: BoxFit.cover,
+      loadingBuilder: (ctx, child, progress) =>
+      progress == null ? child : placeholder,
+      errorBuilder: (_, __, ___) => placeholder,
     );
   }
 
@@ -1314,10 +1483,13 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
   // ---------------------------------------------------------------
   // 11. PICKUP INFO
   // ---------------------------------------------------------------
-  Widget _pickupCard(AppState s) {
+  Widget _pickupCard(BuildContext context, AppState s) {
+    final pickupNote = s.child.pickupNote.trim();
+
     return _card(
       color: ParentColors.tint,
       padding: const EdgeInsets.all(10),
+      onTap: () => _push(context, const ParentPickupScreen()),
       child: Row(
         children: [
           Container(
@@ -1336,7 +1508,7 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Text(
-                  'Pickup information',
+                  'Authorised pickup',
                   style: TextStyle(
                     fontSize: 11,
                     fontWeight: FontWeight.w900,
@@ -1345,7 +1517,9 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  s.child.pickupNote,
+                  pickupNote.isNotEmpty
+                      ? pickupNote
+                      : 'Manage people authorised to pick up your child.',
                   style: const TextStyle(
                     fontSize: 10.5,
                     height: 1.35,
@@ -1355,6 +1529,12 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
                 ),
               ],
             ),
+          ),
+          const SizedBox(width: 6),
+          const Icon(
+            Icons.chevron_right_rounded,
+            size: 19,
+            color: ParentColors.primary,
           ),
         ],
       ),
@@ -1485,6 +1665,7 @@ class _RoundButton extends StatelessWidget {
                   border: Border.all(color: Colors.white, width: 1.5),
                 ),
                 child: Text(
+
                   badge > 9 ? '9+' : '$badge',
                   style: const TextStyle(
                     fontSize: 8.5,
