@@ -4,6 +4,8 @@ import '../state/app_state.dart';
 import '../widgets/parent_widgets.dart';
 import 'parent_calendar_screen.dart';
 import 'parent_child_profile_screen.dart';
+import 'parent_learning_screen.dart';
+import 'parent_learning_state.dart';
 import 'parent_message_screen.dart';
 import 'parent_notification_screen.dart';
 
@@ -106,7 +108,7 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: AppState.instance,
+      animation: Listenable.merge([AppState.instance, ParentLearning.instance]),
       builder: (context, _) {
         final s = AppState.instance;
         final now = DateTime.now();
@@ -129,6 +131,7 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
           _heroCard(s),
           _glance(s, todayPhotos.length, post != null),
           _quickActions(context, due != null),
+          _learningCard(context, ParentLearning.instance),
           if (s.pendingAckCount > 0) _ackBanner(s.pendingAckCount),
           if (due != null) _feeBanner(due, today),
           _photosCard(s, todayPhotos),
@@ -730,7 +733,80 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
         const SizedBox(width: 8),
         item(Icons.currency_rupee_rounded, 'Fees', () => widget.onNavigate(4),
             dot: feeDue),
+        const SizedBox(width: 8),
+        item(Icons.school_rounded, 'Learning',
+                () => _push(context, const ParentLearningScreen()),
+            dot: ParentLearning.instance.unreadReports > 0 ||
+                ParentLearning.instance.todayPracticeLeft > 0),
       ],
+    );
+  }
+
+  // ---------------------------------------------------------------
+  // 4b. LEARNING (progress + what's pending today)
+  // ---------------------------------------------------------------
+  Widget _learningCard(BuildContext context, ParentLearning l) {
+    final sm = l.summary;
+    final todo = <(IconData, String)>[
+      if (l.todayPracticeLeft > 0)
+        (Icons.bolt_rounded,
+            '${l.todayPracticeLeft} practice question(s) for today'),
+      if (l.pendingHomework.isNotEmpty)
+        (Icons.assignment_rounded,
+            '${l.pendingHomework.length} homework pending'),
+      if (l.pendingTests.isNotEmpty)
+        (Icons.quiz_rounded, '${l.pendingTests.length} chapter test(s) to take'),
+      if (l.newLessons > 0)
+        (Icons.ondemand_video_rounded, '${l.newLessons} new video lesson(s)'),
+      if (l.unreadReports > 0)
+        (Icons.workspace_premium_rounded, 'New progress report from school'),
+    ];
+    final overall = sm.overall;
+
+    return _card(
+      onTap: () => _push(context, const ParentLearningScreen()),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _sectionTitle(
+            Icons.school_rounded,
+            'Learning',
+            action: 'Open',
+            onAction: () => _push(context, const ParentLearningScreen()),
+            trailing: overall == null
+                ? null
+                : Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: _pill('$overall% · ${sm.grade}', ParentColors.tint,
+                        ParentColors.primary),
+                  ),
+          ),
+          if (todo.isEmpty)
+            _emptyNote(Icons.task_alt_rounded,
+                'All caught up! Videos, tests, practice and homework from school show here.')
+          else
+            for (final t in todo.take(3))
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 3),
+                child: Row(
+                  children: [
+                    Icon(t.$1, size: 16, color: ParentColors.primary),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        t.$2,
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: ParentColors.dark,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+        ],
+      ),
     );
   }
 

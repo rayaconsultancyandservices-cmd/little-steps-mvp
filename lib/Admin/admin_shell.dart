@@ -6,10 +6,15 @@ import 'admin_circulars.dart';
 import 'admin_classes.dart';
 import 'admin_dashboard.dart';
 import 'admin_fees.dart';
+import 'admin_homework.dart';
+import 'admin_lessons.dart';
 import 'admin_parents.dart';
+import 'admin_practice.dart';
+import 'admin_progress.dart';
 import 'admin_state.dart';
 import 'admin_students.dart';
 import 'admin_teachers.dart';
+import 'admin_tests.dart';
 import 'admin_widgets.dart';
 
 class _NavItem {
@@ -37,6 +42,11 @@ class _AdminShellState extends State<AdminShell> {
     _NavItem('Attendance', Icons.fact_check_rounded),
     _NavItem('Fees', Icons.payments_rounded),
     _NavItem('Circulars & Events', Icons.campaign_rounded),
+    _NavItem('Learning Progress', Icons.insights_rounded),
+    _NavItem('Video Lessons', Icons.ondemand_video_rounded),
+    _NavItem('Chapter Tests', Icons.quiz_rounded),
+    _NavItem('Daily Practice', Icons.bolt_rounded),
+    _NavItem('Homework & Reports', Icons.assignment_rounded),
   ];
 
   final _scaffoldKey = GlobalKey<ScaffoldState>();
@@ -65,6 +75,16 @@ class _AdminShellState extends State<AdminShell> {
         return const AdminFeesScreen();
       case 7:
         return const AdminCircularsScreen();
+      case 8:
+        return const AdminProgressScreen();
+      case 9:
+        return const AdminLessonsScreen();
+      case 10:
+        return const AdminTestsScreen();
+      case 11:
+        return const AdminPracticeScreen();
+      case 12:
+        return const AdminHomeworkScreen();
       default:
         return AdminDashboardScreen(onNavigate: _go);
     }

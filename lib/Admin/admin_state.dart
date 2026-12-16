@@ -6,6 +6,9 @@ import 'package:flutter/foundation.dart';
 
 import '../services/auth_service.dart';
 import '../state/app_state.dart';
+import 'admin_learning_models.dart';
+
+export 'admin_learning_models.dart';
 
 // =====================================================================
 // ADMIN MODELS  (सर्व data Firebase Firestore मधून – dummy data नाही)
@@ -290,6 +293,15 @@ class AdminState extends ChangeNotifier {
   List<AdminCircular> circulars = [];
   List<AdminEvent> events = [];
 
+  // ---------- learning ----------
+  List<AdminLesson> lessons = [];
+  List<AdminTest> tests = [];
+  List<TestResult> testResults = [];
+  List<PracticeQuestion> practice = [];
+  List<PracticeAttempt> practiceAttempts = [];
+  List<AdminHomework> homework = [];
+  List<ProgressReport> reports = [];
+
   // =================================================================
   // AUTH / SESSION
   // =================================================================
@@ -387,6 +399,13 @@ class AdminState extends ChangeNotifier {
     fees = [];
     circulars = [];
     events = [];
+    lessons = [];
+    tests = [];
+    testResults = [];
+    practice = [];
+    practiceAttempts = [];
+    homework = [];
+    reports = [];
     notifyListeners();
   }
 
@@ -481,6 +500,63 @@ class AdminState extends ChangeNotifier {
     _listen(_db.collectionGroup('events'), (snap) {
       events = [for (final d in snap.docs) AdminEvent.fromDoc(d)]
         ..sort((a, b) => a.date.compareTo(b.date));
+    });
+
+    _startLearningStreams();
+  }
+
+  int _newestFirst(DateTime? a, DateTime? b) {
+    if (a == null && b == null) return 0;
+    if (a == null) return 1;
+    if (b == null) return -1;
+    return b.compareTo(a);
+  }
+
+  void _startLearningStreams() {
+    _listen(_db.collectionGroup('lessons'), (snap) {
+      lessons = [for (final d in snap.docs) AdminLesson.fromDoc(d)]
+        ..sort((a, b) => _newestFirst(a.createdAt, b.createdAt));
+    });
+
+    _listen(_db.collectionGroup('chapterTests'), (snap) {
+      tests = [for (final d in snap.docs) AdminTest.fromDoc(d)]
+        ..sort((a, b) => _newestFirst(a.createdAt, b.createdAt));
+    });
+
+    _listen(_db.collectionGroup('testResults'), (snap) {
+      testResults = [for (final d in snap.docs) TestResult.fromDoc(d)];
+    });
+
+    final from = AppState.dayKey(
+      DateTime.now().subtract(const Duration(days: attendanceWindowDays)),
+    );
+    _listen(
+      _db.collectionGroup('practiceQuestions')
+          .where('day', isGreaterThanOrEqualTo: from),
+      (snap) {
+        practice = [for (final d in snap.docs) PracticeQuestion.fromDoc(d)]
+          ..sort((a, b) => b.day.compareTo(a.day));
+      },
+    );
+
+    _listen(
+      _db.collectionGroup('practiceAttempts')
+          .where('day', isGreaterThanOrEqualTo: from),
+      (snap) {
+        practiceAttempts = [
+          for (final d in snap.docs) PracticeAttempt.fromDoc(d),
+        ];
+      },
+    );
+
+    _listen(_db.collectionGroup('homework'), (snap) {
+      homework = [for (final d in snap.docs) AdminHomework.fromDoc(d)]
+        ..sort((a, b) => _newestFirst(a.assignedAt, b.assignedAt));
+    });
+
+    _listen(_db.collectionGroup('progressReports'), (snap) {
+      reports = [for (final d in snap.docs) ProgressReport.fromDoc(d)]
+        ..sort((a, b) => _newestFirst(a.sentAt, b.sentAt));
     });
   }
 
@@ -759,5 +835,263 @@ class AdminState extends ChangeNotifier {
       .doc(e.classId)
       .collection('events')
       .doc(e.id)
+      .delete();
+
+  // =================================================================
+  // LEARNING: READ HELPERS
+  // =================================================================
+  static int? _pct(int part, int whole) =>
+      whole == 0 ? null : part * 100 ~/ whole;
+
+  List<TestResult> resultsOfTest(String testId) =>
+      testResults.where((r) => r.testId == testId).toList();
+
+  int? testAverage(String testId) {
+    final rs = resultsOfTest(testId);
+    if (rs.isEmpty) return null;
+    return rs.fold<int>(0, (a, r) => a + r.percent) ~/ rs.length;
+  }
+
+  List<PracticeAttempt> attemptsOf(String questionId) =>
+      practiceAttempts.where((a) => a.questionId == questionId).toList();
+
+  /// Learning summary of one student.
+  LearningSummary summaryOfStudent(ChildInfo st) {
+    final cid = st.classId;
+
+    final myResults = testResults.where((r) => r.studentId == st.id).toList();
+    final testAvg = myResults.isEmpty
+        ? null
+        : myResults.fold<int>(0, (a, r) => a + r.percent) ~/ myResults.length;
+
+    final hw = homework.where((h) => h.classId == cid).toList();
+    final hwDone = hw.where((h) => h.completedBy.contains(st.id)).length;
+
+    final att = attendance.where((r) => r.studentId == st.id).toList();
+    final attPct = _pct(att.where((r) => r.isPresent).length, att.length);
+
+    final pa = practiceAttempts.where((a) => a.studentId == st.id).toList();
+    final paPct = _pct(pa.where((a) => a.correct).length, pa.length);
+
+    final ls = lessons.where((l) => l.classId == cid).toList();
+    final viewed = ls.where((l) => l.viewedBy.contains(st.id)).length;
+
+    return LearningSummary(
+      testAvg: testAvg,
+      testsTaken: myResults.length,
+      homeworkPct: _pct(hwDone, hw.length),
+      homeworkDone: hwDone,
+      homeworkTotal: hw.length,
+      attendancePct: attPct,
+      practicePct: paPct,
+      practiceAttempts: pa.length,
+      lessonsViewed: viewed,
+      lessonsTotal: ls.length,
+    );
+  }
+
+  /// Averaged learning summary of a whole class.
+  LearningSummary summaryOfClass(String classId) {
+    final sts = studentsOfClass(classId);
+    final sums = [for (final st in sts) summaryOfStudent(st)];
+
+    int? avg(int? Function(LearningSummary) f) {
+      final vals = [for (final x in sums) f(x)].whereType<int>().toList();
+      if (vals.isEmpty) return null;
+      return vals.fold<int>(0, (a, v) => a + v) ~/ vals.length;
+    }
+
+    int total(int Function(LearningSummary) f) =>
+        sums.fold<int>(0, (a, x) => a + f(x));
+
+    return LearningSummary(
+      testAvg: avg((x) => x.testAvg),
+      testsTaken: total((x) => x.testsTaken),
+      homeworkPct: avg((x) => x.homeworkPct),
+      homeworkDone: total((x) => x.homeworkDone),
+      homeworkTotal: total((x) => x.homeworkTotal),
+      attendancePct: avg((x) => x.attendancePct),
+      practicePct: avg((x) => x.practicePct),
+      practiceAttempts: total((x) => x.practiceAttempts),
+      lessonsViewed: total((x) => x.lessonsViewed),
+      lessonsTotal: lessons.where((l) => l.classId == classId).length,
+    );
+  }
+
+  // =================================================================
+  // LEARNING: ACTIONS
+  // =================================================================
+  CollectionReference<Map<String, dynamic>> _classSub(
+          String classId, String name) =>
+      _db.collection('classes').doc(classId).collection(name);
+
+  Future<void> addLesson({
+    required List<String> classIds,
+    required String subject,
+    required String chapter,
+    required String title,
+    required String type,
+    required String url,
+    String description = '',
+    int durationMin = 0,
+  }) async {
+    final batch = _db.batch();
+    for (final cid in classIds) {
+      batch.set(_classSub(cid, 'lessons').doc(), {
+        'classId': cid,
+        'subject': subject,
+        'chapter': chapter.trim(),
+        'title': title.trim(),
+        'type': type,
+        'url': url.trim(),
+        'description': description.trim(),
+        'durationMin': durationMin,
+        'viewedBy': <String>[],
+        'createdAt': FieldValue.serverTimestamp(),
+        'createdBy': uid,
+      });
+    }
+    await batch.commit();
+  }
+
+  Future<void> deleteLesson(AdminLesson l) =>
+      _classSub(l.classId, 'lessons').doc(l.id).delete();
+
+  Future<void> addTest({
+    required List<String> classIds,
+    required String subject,
+    required String chapter,
+    required String title,
+    required List<McqQuestion> questions,
+    DateTime? dueDate,
+  }) async {
+    final batch = _db.batch();
+    for (final cid in classIds) {
+      batch.set(_classSub(cid, 'chapterTests').doc(), {
+        'classId': cid,
+        'subject': subject,
+        'chapter': chapter.trim(),
+        'title': title.trim(),
+        'questions': [for (final q in questions) q.toMap()],
+        'published': true,
+        'dueDate': dueDate == null ? null : Timestamp.fromDate(dueDate),
+        'createdAt': FieldValue.serverTimestamp(),
+        'createdBy': uid,
+      });
+    }
+    await batch.commit();
+  }
+
+  Future<void> setTestPublished(AdminTest t, bool published) =>
+      _classSub(t.classId, 'chapterTests')
+          .doc(t.id)
+          .update({'published': published});
+
+  Future<void> deleteTest(AdminTest t) =>
+      _classSub(t.classId, 'chapterTests').doc(t.id).delete();
+
+  Future<void> addPractice({
+    required List<String> classIds,
+    required DateTime day,
+    required String subject,
+    required McqQuestion mcq,
+  }) async {
+    final batch = _db.batch();
+    for (final cid in classIds) {
+      batch.set(_classSub(cid, 'practiceQuestions').doc(), {
+        'classId': cid,
+        'day': AppState.dayKey(day),
+        'subject': subject,
+        ...mcq.toMap(),
+        'createdAt': FieldValue.serverTimestamp(),
+        'createdBy': uid,
+      });
+    }
+    await batch.commit();
+  }
+
+  Future<void> deletePractice(PracticeQuestion q) =>
+      _classSub(q.classId, 'practiceQuestions').doc(q.id).delete();
+
+  Future<void> addHomework({
+    required List<String> classIds,
+    required String subject,
+    required String title,
+    required String details,
+    DateTime? dueDate,
+  }) async {
+    final batch = _db.batch();
+    for (final cid in classIds) {
+      batch.set(_classSub(cid, 'homework').doc(), {
+        'classId': cid,
+        'subject': subject,
+        'title': title.trim(),
+        'details': details.trim(),
+        'dueDate': dueDate == null ? null : Timestamp.fromDate(dueDate),
+        'completedBy': <String>[],
+        'assignedAt': FieldValue.serverTimestamp(),
+        'createdBy': uid,
+      });
+    }
+    await batch.commit();
+  }
+
+  Future<void> setHomeworkDone(
+      AdminHomework h, String studentId, bool done) =>
+      _classSub(h.classId, 'homework').doc(h.id).update({
+        'completedBy': done
+            ? FieldValue.arrayUnion([studentId])
+            : FieldValue.arrayRemove([studentId]),
+      });
+
+  Future<void> deleteHomework(AdminHomework h) =>
+      _classSub(h.classId, 'homework').doc(h.id).delete();
+
+  /// Sends a progress report (current numbers + remarks) to each student's
+  /// parent. `remarks` maps studentId -> teacher/admin remark.
+  Future<void> sendProgressReports({
+    required List<ChildInfo> students,
+    required String period,
+    Map<String, String> remarks = const {},
+  }) async {
+    for (var i = 0; i < students.length; i += 400) {
+      final batch = _db.batch();
+      for (final st in students.skip(i).take(400)) {
+        final sm = summaryOfStudent(st);
+        final ref = _db
+            .collection('students')
+            .doc(st.id)
+            .collection('progressReports')
+            .doc();
+        batch.set(ref, {
+          'studentId': st.id,
+          'classId': st.classId,
+          'period': period.trim(),
+          'testAvg': sm.testAvg,
+          'testsTaken': sm.testsTaken,
+          'homeworkPct': sm.homeworkPct,
+          'homeworkDone': sm.homeworkDone,
+          'homeworkTotal': sm.homeworkTotal,
+          'attendancePct': sm.attendancePct,
+          'practicePct': sm.practicePct,
+          'lessonsViewed': sm.lessonsViewed,
+          'lessonsTotal': sm.lessonsTotal,
+          'overall': sm.overall,
+          'grade': sm.grade,
+          'remarks': (remarks[st.id] ?? '').trim(),
+          'readByParent': false,
+          'sentAt': FieldValue.serverTimestamp(),
+          'sentBy': uid,
+        });
+      }
+      await batch.commit();
+    }
+  }
+
+  Future<void> deleteReport(ProgressReport r) => _db
+      .collection('students')
+      .doc(r.studentId)
+      .collection('progressReports')
+      .doc(r.id)
       .delete();
 }
