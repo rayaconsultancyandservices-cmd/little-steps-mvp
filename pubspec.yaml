@@ -42,6 +42,7 @@ dependencies:
   #tflite_flutter: any                # MobileFaceNet model चालवतो (offline)
   image: any                         # फोटो decode / crop / resize
   path_provider: any                 # ML Kit साठी temp file
+  qr_flutter: ^4.1.0
 
 dev_dependencies:
   flutter_test:

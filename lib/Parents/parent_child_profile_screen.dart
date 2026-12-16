@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../state/app_state.dart';
 import '../theme/app_colors.dart';
+import '../widgets/class_syllabus.dart';
 import '../widgets/parent_widgets.dart';
 import 'parent_home_screen.dart' show ParentColors;
 
@@ -51,6 +52,8 @@ class ParentChildProfileScreen extends StatelessWidget {
                       _hero(s, c, now),
                       const SizedBox(height: 14),
                       _basicDetails(s, c),
+                      const SizedBox(height: 14),
+                      SyllabusCard(classId: c.classId),
                       if (c.allergyNote.isNotEmpty) ...[
                         const SizedBox(height: 14),
                         _allergyCard(context, c),

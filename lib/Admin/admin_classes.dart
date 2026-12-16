@@ -4,13 +4,20 @@ import 'admin_state.dart';
 import 'admin_widgets.dart';
 
 /// Classes: class बनवा, teacher / students ची संख्या आणि आजचा attendance बघा.
+/// Nursery ते 5th पर्यंतचे वर्ग.
+const List<String> kStandards = [
+  'Nursery', 'LKG', 'UKG',
+  '1st Std', '2nd Std', '3rd Std', '4th Std', '5th Std',
+];
+
 class AdminClassesScreen extends StatelessWidget {
   const AdminClassesScreen({super.key});
 
   Future<void> _addClass(BuildContext context) async {
     final s = AdminState.instance;
     final formKey = GlobalKey<FormState>();
-    final name = TextEditingController();
+    String? standard;
+    final section = TextEditingController();
     final school = TextEditingController(
       text: s.schoolName.isNotEmpty
           ? s.schoolName
@@ -30,7 +37,16 @@ class AdminClassesScreen extends StatelessWidget {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                dialogField(name, 'Class name', required: true, hint: 'e.g. Nursery A'),
+                DropdownButtonFormField<String>(
+                  decoration: const InputDecoration(labelText: 'Class'),
+                  items: [
+                    for (final c in kStandards)
+                      DropdownMenuItem(value: c, child: Text(c)),
+                  ],
+                  onChanged: (v) => standard = v,
+                  validator: (v) => v == null ? 'Required' : null,
+                ),
+                dialogField(section, 'Section (optional)', hint: 'e.g. A'),
                 dialogField(school, 'School name', required: true),
               ],
             ),
@@ -53,8 +69,18 @@ class AdminClassesScreen extends StatelessWidget {
     );
 
     if (ok == true) {
+      final className = '$standard ${section.text.trim().toUpperCase()}'.trim();
+      final exists = s.classes.any((c) =>
+      c.className.toLowerCase() == className.toLowerCase() &&
+          c.schoolName.toLowerCase() == school.text.trim().toLowerCase());
+      if (exists) {
+        if (context.mounted) {
+          adminSnack(context, '$className already exists', error: true);
+        }
+        return;
+      }
       try {
-        await s.addClass(name.text, school.text);
+        await s.addClass(className, school.text);
         if (context.mounted) adminSnack(context, 'Class added');
       } catch (e) {
         if (context.mounted) adminSnack(context, '$e', error: true);

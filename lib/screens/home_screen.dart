@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../state/app_state.dart';
+import '../widgets/class_syllabus.dart';
 import '../theme/app_colors.dart';
 import 'login_screen.dart';
 import '../services/auth_service.dart';
@@ -127,6 +128,8 @@ class _HomeScreenState extends State<HomeScreen> {
                             _buildAttendance(s, now),
                             const SizedBox(height: 25),
                             _buildEvents(s, now),
+                            const SizedBox(height: 25),
+                            SyllabusCard(classId: s.classId),
                             const SizedBox(height: 25),
                             _buildDiary(s),
                             const SizedBox(height: 25),

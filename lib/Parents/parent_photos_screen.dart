@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -54,7 +56,7 @@ class ParentPhotosScreen extends StatefulWidget {
 class _ParentPhotosScreenState extends State<ParentPhotosScreen> {
   int _tab = 0; // 0 = My child, 1 = Class photos
   int _range = 0; // 0 All, 1 Today, 2 This week, 3 Favourites
-  bool _mosaic = true; // big first photo + grid  /  plain grid
+  bool _bigView = false; // false = एका ओळीत 2 फोटो, true = एका ओळीत 1
 
   final ValueNotifier<Set<String>> _favs = ValueNotifier<Set<String>>({});
 
@@ -251,9 +253,9 @@ class _ParentPhotosScreenState extends State<ParentPhotosScreen> {
             ),
           ),
           _roundBtn(
-            _mosaic ? Icons.grid_view_rounded : Icons.dashboard_rounded,
-                () => setState(() => _mosaic = !_mosaic),
-            tooltip: _mosaic ? 'Grid view' : 'Highlight view',
+            _bigView ? Icons.grid_view_rounded : Icons.view_agenda_rounded,
+                () => setState(() => _bigView = !_bigView),
+            tooltip: _bigView ? 'Grid view' : 'Large view',
           ),
         ],
       ),
@@ -588,31 +590,24 @@ class _ParentPhotosScreenState extends State<ParentPhotosScreen> {
       );
     }
 
-    final items = g.items;
-    final useHero = _mosaic && items.length >= 3;
-    final rest = useHero ? items.sublist(1) : items;
-
-    return Column(
-      children: [
-        if (useHero) ...[
-          tile(items.first, 1.7),
-          const SizedBox(height: 8),
-        ],
-        LayoutBuilder(
-          builder: (context, c) {
-            const gap = 8.0;
-            final w = (c.maxWidth - gap) / 2;
-            return Wrap(
-              spacing: gap,
-              runSpacing: gap,
-              children: [
-                for (final it in rest)
-                  SizedBox(width: w, child: tile(it, 1.15)),
-              ],
-            );
-          },
-        ),
-      ],
+    // सगळे फोटो एकाच आकाराचे; ओळ डावीकडून भरते.
+    return LayoutBuilder(
+      builder: (context, c) {
+        const gap = 8.0;
+        final columns = _bigView ? 1 : 2;
+        final w = (c.maxWidth - gap * (columns - 1)) / columns;
+        return SizedBox(
+          width: c.maxWidth,
+          child: Wrap(
+            spacing: gap,
+            runSpacing: gap,
+            children: [
+              for (final it in g.items)
+                SizedBox(width: w, child: tile(it, 1.15)),
+            ],
+          ),
+        );
+      },
     );
   }
 
@@ -713,16 +708,61 @@ class _ParentPhotosScreenState extends State<ParentPhotosScreen> {
 }
 
 // =====================================================================
-// PHOTO ART (placeholder picture until real photos are connected)
+// PHOTO ART (खरा फोटो; नसेल / उघडला नाही तर रंगीत placeholder)
 // =====================================================================
 class _PhotoArt extends StatelessWidget {
-  const _PhotoArt({required this.colorIndex, this.iconSize = 34});
+  const _PhotoArt({
+    required this.colorIndex,
+    this.url,
+    this.iconSize = 34,
+    this.fit = BoxFit.cover,
+  });
 
   final int colorIndex;
+
+  /// 'data:image/...;base64,...' किंवा http link.
+  final String? url;
   final double iconSize;
+  final BoxFit fit;
+
+  // base64 पुन्हा पुन्हा decode होऊ नये म्हणून.
+  static final Map<String, Uint8List> _cache = {};
 
   @override
   Widget build(BuildContext context) {
+    final u = url;
+    if (u == null || u.isEmpty) return _placeholder();
+
+    if (u.startsWith('data:')) {
+      var bytes = _cache[u];
+      if (bytes == null) {
+        try {
+          bytes = UriData.parse(u).contentAsBytes();
+        } catch (_) {
+          return _placeholder();
+        }
+        if (_cache.length >= 100) _cache.remove(_cache.keys.first);
+        _cache[u] = bytes;
+      }
+      return Image.memory(
+        bytes,
+        fit: fit,
+        gaplessPlayback: true,
+        errorBuilder: (_, __, ___) => _placeholder(),
+      );
+    }
+
+    return Image.network(
+      u,
+      fit: fit,
+      gaplessPlayback: true,
+      loadingBuilder: (_, child, progress) =>
+      progress == null ? child : _placeholder(),
+      errorBuilder: (_, __, ___) => _placeholder(),
+    );
+  }
+
+  Widget _placeholder() {
     final i = colorIndex % kPhotoColors.length;
     final base = kPhotoColors[i];
     final deep = kPhotoIconColors[i];
@@ -837,7 +877,10 @@ class _PhotoCard extends StatelessWidget {
             children: [
               Hero(
                 tag: 'photo-${item.key}',
-                child: _PhotoArt(colorIndex: item.photo.colorIndex),
+                child: _PhotoArt(
+                  colorIndex: item.photo.colorIndex,
+                  url: item.photo.url,
+                ),
               ),
               if (isNew)
                 Positioned(
@@ -1000,6 +1043,9 @@ class _PhotoViewerState extends State<_PhotoViewer> {
                           borderRadius: BorderRadius.circular(20),
                           child: _PhotoArt(
                             colorIndex: e.item.photo.colorIndex,
+                            url: e.item.photo.url,
+                            // मोठ्या view मध्ये पूर्ण फोटो (crop नाही).
+                            fit: BoxFit.contain,
                             iconSize: 56,
                           ),
                         ),

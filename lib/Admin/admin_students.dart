@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../state/app_state.dart';
+import '../widgets/class_syllabus.dart';
 import 'admin_state.dart';
 import 'admin_widgets.dart';
 
@@ -29,13 +30,17 @@ class _AdminStudentsScreenState extends State<AdminStudentsScreen> {
       adminSnack(context, 'Create a class first (Classes tab).', error: true);
       return;
     }
-    final result = await showDialog<ChildInfo>(
+    final result = await showDialog<(ChildInfo, String?)>(
       context: context,
       builder: (_) => _StudentForm(existing: existing, defaultClassId: _classFilter),
     );
     if (result == null) return;
     try {
-      await s.saveStudent(result, isNew: existing == null);
+      final (student, syllabus) = result;
+      await s.saveStudent(student, isNew: existing == null);
+      if (syllabus != null) {
+        await saveClassSyllabus(student.classId, syllabus);
+      }
       if (mounted) {
         adminSnack(context, existing == null ? 'Student added' : 'Student updated');
       }
@@ -186,6 +191,7 @@ class _StudentFormState extends State<_StudentForm> {
   late final TextEditingController _pickup;
 
   String? _classId;
+  String? _syllabus; // null = बदल केला नाही
   String _gender = 'Boy';
   String? _blood;
   DateTime? _dob;
@@ -254,7 +260,7 @@ class _StudentFormState extends State<_StudentForm> {
 
     Navigator.pop(
       context,
-      ChildInfo(
+      (ChildInfo(
         id: e?.id ?? '',
         name: _name.text.trim(),
         className: cls.className,
@@ -270,7 +276,7 @@ class _StudentFormState extends State<_StudentForm> {
         contacts: phone.isEmpty
             ? const []
             : [ParentContact(_parent.text.trim(), 'Parent', phone)],
-      ),
+      ), _syllabus),
     );
   }
 
@@ -312,6 +318,7 @@ class _StudentFormState extends State<_StudentForm> {
                           ],
                           onChanged: (v) => setState(() {
                             _classId = v;
+                            _syllabus = null;
                             if (!isEdit && v != null) {
                               _roll.text = '${s.nextRollFor(v)}';
                             }
@@ -333,6 +340,12 @@ class _StudentFormState extends State<_StudentForm> {
                     ),
                   ],
                 ),
+                if (_classId != null)
+                  SyllabusField(
+                    key: ValueKey(_classId),
+                    classId: _classId!,
+                    onChanged: (v) => _syllabus = v,
+                  ),
                 Row(
                   children: [
                     for (final g in const ['Boy', 'Girl']) ...[

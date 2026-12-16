@@ -4,7 +4,9 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:url_launcher/url_launcher.dart';
 
+import '../state/app_state.dart';
 import 'parent_home_screen.dart' show ParentColors;
 
 /// Parent · Scan & Learn (पुस्तकातल्या धड्यावरचा QR स्कॅन करतो)
@@ -13,9 +15,8 @@ import 'parent_home_screen.dart' show ParentColors;
 ///    (ls: ने सुरू न होणारे QR नाकारले जातात — बनावट link कधीच उघडत नाही)
 ///  - कोड Firestore मधल्या `lessons` collection मध्ये `code` field वर शोधला जातो
 ///    (`ls:c4-eng-01` किंवा `c4-eng-01` दोन्ही प्रकारे साठवलेला चालतो)
-///  - धडा सापडला की [onLesson] ला दिला जातो. तो दिला नसेल तर धड्याची
-///    छोटी माहिती (class / subject / chapter / नाव) bottom sheet मध्ये दिसते.
-///    पुढच्या टप्प्यात Lesson screen इथे जोडली जाईल.
+///  - धडा सापडला की [onLesson] ला दिला जातो. तो दिला नसेल तर पूर्ण धड्याची
+///    screen उघडते (Read + Listen).
 ///  - कॅमेरा चालत नसेल तर कोड हाताने टाकायची सोय आहे.
 
 /// स्कॅन करून सापडलेल्या धड्याची माहिती (Lesson screen ला देण्यासाठी).
@@ -30,6 +31,7 @@ class ScannedLesson {
     required this.classLabel,
     required this.summary,
     required this.content,
+    required this.audioUrl,
   });
 
   factory ScannedLesson.fromMap(String id, Map<String, dynamic> m) {
@@ -44,6 +46,7 @@ class ScannedLesson {
       classLabel: s('classId'),
       summary: s('summary'),
       content: s('content'),
+      audioUrl: s('audioUrl'),
     );
   }
 
@@ -56,6 +59,7 @@ class ScannedLesson {
   final String classLabel;
   final String summary;
   final String content;
+  final String audioUrl;
 }
 
 class ParentScanScreen extends StatefulWidget {
@@ -63,7 +67,7 @@ class ParentScanScreen extends StatefulWidget {
 
   final VoidCallback? onBack;
 
-  /// धडा सापडल्यावर हा चालतो. (पुढच्या टप्प्यात Lesson screen उघडायला वापरा.)
+  /// दिला असेल तर धडा सापडल्यावर default Lesson screen ऐवजी हा चालतो.
   final Future<void> Function(ScannedLesson lesson)? onLesson;
 
   @override
@@ -146,7 +150,10 @@ class _ParentScanScreenState extends State<ParentScanScreen>
     } else if (!manual) {
       return null; // आपला QR नाही
     }
-    final ok = RegExp(r'^[A-Za-z0-9._-]{1,60}$').hasMatch(text);
+    // हाताने टाकताना Capital अक्षरं आली तरी चालावीत.
+    if (manual) text = text.toLowerCase();
+    // code मध्ये school + class + subject असतं, म्हणून तो लांब असू शकतो.
+    final ok = RegExp(r'^[A-Za-z0-9._-]{1,200}$').hasMatch(text);
     return ok ? text : null;
   }
 
@@ -178,7 +185,7 @@ class _ParentScanScreenState extends State<ParentScanScreen>
     if (callback != null) {
       await callback(lesson);
     } else {
-      await _showPreview(lesson);
+      await _openLesson(lesson);
     }
     await _resume();
   }
@@ -518,140 +525,136 @@ class _ParentScanScreenState extends State<ParentScanScreen>
   }
 
   // ---------------------------------------------------------------
-  // धडा सापडल्यावर दिसणारी छोटी माहिती (Lesson screen येईपर्यंत)
+  // धडा सापडल्यावर पूर्ण धडा उघडतो
   // ---------------------------------------------------------------
-  Future<void> _showPreview(ScannedLesson l) {
-    return showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: Colors.white,
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+  Future<void> _openLesson(ScannedLesson l) {
+    return Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(builder: (_) => _LessonScreen(lesson: l)),
+    );
+  }
+}
+
+/// पूर्ण धडा: वाचा (summary + content) आणि ऐका (audio link).
+class _LessonScreen extends StatelessWidget {
+  const _LessonScreen({required this.lesson});
+
+  final ScannedLesson lesson;
+
+  Future<void> _listen(BuildContext context) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final uri = Uri.tryParse(lesson.audioUrl);
+    var opened = false;
+    if (uri != null && (uri.scheme == 'https' || uri.scheme == 'http')) {
+      try {
+        opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      } catch (_) {}
+    }
+    if (!opened) {
+      messenger.showSnackBar(
+        const SnackBar(content: Text('Could not open the audio.')),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = lesson;
+    final app = AppState.instance;
+    final pills = <String>[
+      // classId हा लांब कोड आहे; स्वतःच्या वर्गाचा धडा असेल तरच नाव दाखवतो.
+      if (l.classLabel == app.classId && app.className.isNotEmpty)
+        app.className,
+      if (l.subject.isNotEmpty) l.subject,
+      if (l.chapterNo.isNotEmpty) 'Chapter ${l.chapterNo}',
+    ];
+
+    return Scaffold(
+      backgroundColor: ParentColors.pageBg,
+      appBar: AppBar(
+        backgroundColor: ParentColors.pageBg,
+        surfaceTintColor: Colors.transparent,
+        foregroundColor: ParentColors.dark,
+        title: const Text(
+          'Lesson',
+          style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900),
+        ),
       ),
-      builder: (ctx) {
-        final pills = <String>[
-          if (l.classLabel.isNotEmpty) 'Class ${l.classLabel}',
-          if (l.subject.isNotEmpty) l.subject,
-          if (l.chapterNo.isNotEmpty) 'Chapter ${l.chapterNo}',
-        ];
-        return Padding(
-          padding: EdgeInsets.fromLTRB(
-            20,
-            12,
-            20,
-            20 + MediaQuery.of(ctx).padding.bottom,
+      body: ListView(
+        padding: EdgeInsets.fromLTRB(
+          20,
+          8,
+          20,
+          24 + MediaQuery.of(context).padding.bottom,
+        ),
+        children: [
+          Text(
+            l.title.isEmpty ? 'Untitled lesson' : l.title,
+            style: const TextStyle(
+              fontSize: 22,
+              height: 1.2,
+              fontWeight: FontWeight.w900,
+              color: ParentColors.dark,
+            ),
           ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Center(
-                child: Container(
-                  width: 42,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: ParentColors.border,
-                    borderRadius: BorderRadius.circular(4),
-                  ),
+          if (l.bookName.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(
+              l.bookName,
+              style: const TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: ParentColors.muted,
+              ),
+            ),
+          ],
+          if (pills.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [for (final p in pills) _Pill(p)],
+            ),
+          ],
+          if (l.audioUrl.isNotEmpty) ...[
+            const SizedBox(height: 16),
+            FilledButton.icon(
+              onPressed: () => _listen(context),
+              icon: const Icon(Icons.volume_up_rounded),
+              label: const Text('Listen'),
+              style: FilledButton.styleFrom(
+                backgroundColor: ParentColors.primary,
+                padding: const EdgeInsets.symmetric(vertical: 14),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
                 ),
               ),
-              const SizedBox(height: 16),
-              Row(
-                children: [
-                  Container(
-                    width: 36,
-                    height: 36,
-                    decoration: const BoxDecoration(
-                      color: ParentColors.tintStrong,
-                      shape: BoxShape.circle,
-                    ),
-                    child: const Icon(Icons.check_rounded,
-                        color: ParentColors.primary),
-                  ),
-                  const SizedBox(width: 10),
-                  const Text(
-                    'Lesson found',
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w800,
-                      color: ParentColors.primary,
-                    ),
-                  ),
-                ],
+            ),
+          ],
+          if (l.summary.isNotEmpty) ...[
+            const SizedBox(height: 18),
+            Text(
+              l.summary,
+              style: const TextStyle(
+                fontSize: 14,
+                height: 1.5,
+                fontWeight: FontWeight.w700,
+                color: ParentColors.dark,
               ),
-              const SizedBox(height: 12),
-              Text(
-                l.title.isEmpty ? 'Untitled lesson' : l.title,
-                style: const TextStyle(
-                  fontSize: 20,
-                  height: 1.2,
-                  fontWeight: FontWeight.w900,
-                  color: ParentColors.dark,
-                ),
-              ),
-              if (l.bookName.isNotEmpty) ...[
-                const SizedBox(height: 4),
-                Text(
-                  l.bookName,
-                  style: const TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                    color: ParentColors.muted,
-                  ),
-                ),
-              ],
-              if (pills.isNotEmpty) ...[
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [for (final p in pills) _Pill(p)],
-                ),
-              ],
-              if (l.summary.isNotEmpty) ...[
-                const SizedBox(height: 14),
-                Text(
-                  l.summary,
-                  maxLines: 4,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 13.5,
-                    height: 1.45,
-                    color: ParentColors.dark,
-                  ),
-                ),
-              ],
-              const SizedBox(height: 14),
-              const Text(
-                'The full lesson (Read + Listen) will open here soon.',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: ParentColors.muted,
-                ),
-              ),
-              const SizedBox(height: 16),
-              SizedBox(
-                width: double.infinity,
-                child: FilledButton(
-                  onPressed: () => Navigator.pop(ctx),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: ParentColors.primary,
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                  ),
-                  child: const Text(
-                    'Scan another',
-                    style: TextStyle(fontWeight: FontWeight.w800),
-                  ),
-                ),
-              ),
-            ],
+            ),
+          ],
+          const SizedBox(height: 16),
+          SelectableText(
+            l.content.isEmpty
+                ? 'The lesson text has not been added yet.'
+                : l.content,
+            style: const TextStyle(
+              fontSize: 15,
+              height: 1.6,
+              color: ParentColors.dark,
+            ),
           ),
-        );
-      },
+        ],
+      ),
     );
   }
 }

@@ -14,12 +14,13 @@ import 'admin_widgets.dart';
 
 class _NavItem {
   const _NavItem(this.label, this.icon);
+
   final String label;
   final IconData icon;
 }
 
-/// Admin web panel: डावीकडे sidebar + उजवीकडे selected page.
-/// (छोट्या screen वर sidebar drawer मध्ये जातो.)
+/// Admin panel: sidebar + selected page.
+/// Small screens use a navigation drawer.
 class AdminShell extends StatefulWidget {
   const AdminShell({super.key});
 
@@ -40,10 +41,14 @@ class _AdminShellState extends State<AdminShell> {
   ];
 
   final _scaffoldKey = GlobalKey<ScaffoldState>();
+
   int _index = 0;
 
   void _go(int i) {
+    if (i < 0 || i >= _items.length) return;
+
     setState(() => _index = i);
+
     if (_scaffoldKey.currentState?.isDrawerOpen ?? false) {
       Navigator.of(context).pop();
     }
@@ -53,18 +58,25 @@ class _AdminShellState extends State<AdminShell> {
     switch (_index) {
       case 1:
         return const AdminTeachersScreen();
+
       case 2:
         return const AdminStudentsScreen();
+
       case 3:
         return const AdminClassesScreen();
+
       case 4:
         return const AdminParentsScreen();
+
       case 5:
         return const AdminAttendanceScreen();
+
       case 6:
         return const AdminFeesScreen();
+
       case 7:
         return const AdminCircularsScreen();
+
       default:
         return AdminDashboardScreen(onNavigate: _go);
     }
@@ -78,11 +90,15 @@ class _AdminShellState extends State<AdminShell> {
       confirmText: 'Logout',
       danger: false,
     );
-    if (ok) await AdminState.instance.logout();
+
+    if (ok) {
+      await AdminState.instance.logout();
+    }
   }
 
   Widget _sidebar() {
     final s = AdminState.instance;
+
     return Container(
       width: 250,
       color: Colors.white,
@@ -100,8 +116,10 @@ class _AdminShellState extends State<AdminShell> {
                       color: AppColors.primaryLight,
                       borderRadius: BorderRadius.circular(12),
                     ),
-                    child: const Icon(Icons.school_rounded,
-                        color: AdminColors.primary),
+                    child: const Icon(
+                      Icons.school_rounded,
+                      color: AdminColors.primary,
+                    ),
                   ),
                   const SizedBox(width: 11),
                   const Expanded(
@@ -118,6 +136,7 @@ class _AdminShellState extends State<AdminShell> {
                 ],
               ),
             ),
+
             Expanded(
               child: ListView(
                 padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -127,7 +146,9 @@ class _AdminShellState extends State<AdminShell> {
                 ],
               ),
             ),
+
             const Divider(height: 1),
+
             Padding(
               padding: const EdgeInsets.all(14),
               child: Row(
@@ -136,7 +157,9 @@ class _AdminShellState extends State<AdminShell> {
                     radius: 18,
                     backgroundColor: AppColors.primaryLight,
                     child: Text(
-                      s.adminName.isEmpty ? 'A' : s.adminName[0].toUpperCase(),
+                      s.adminName.isEmpty
+                          ? 'A'
+                          : s.adminName[0].toUpperCase(),
                       style: const TextStyle(
                         color: AdminColors.primary,
                         fontWeight: FontWeight.w800,
@@ -144,6 +167,7 @@ class _AdminShellState extends State<AdminShell> {
                     ),
                   ),
                   const SizedBox(width: 10),
+
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -169,11 +193,15 @@ class _AdminShellState extends State<AdminShell> {
                       ],
                     ),
                   ),
+
                   IconButton(
                     tooltip: 'Logout',
                     onPressed: _logout,
-                    icon: const Icon(Icons.logout_rounded,
-                        size: 20, color: AdminColors.red),
+                    icon: const Icon(
+                      Icons.logout_rounded,
+                      size: 20,
+                      color: AdminColors.red,
+                    ),
                   ),
                 ],
               ),
@@ -186,30 +214,44 @@ class _AdminShellState extends State<AdminShell> {
 
   Widget _navTile(int i, _NavItem item) {
     final selected = i == _index;
+
     return Padding(
       padding: const EdgeInsets.only(bottom: 4),
       child: Material(
-        color: selected ? AppColors.primaryLight : Colors.transparent,
+        color: selected
+            ? AppColors.primaryLight
+            : Colors.transparent,
         borderRadius: BorderRadius.circular(12),
         child: InkWell(
           borderRadius: BorderRadius.circular(12),
           onTap: () => _go(i),
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            padding: const EdgeInsets.symmetric(
+              horizontal: 14,
+              vertical: 12,
+            ),
             child: Row(
               children: [
                 Icon(
                   item.icon,
                   size: 20,
-                  color: selected ? AdminColors.primary : AdminColors.muted,
+                  color: selected
+                      ? AdminColors.primary
+                      : AdminColors.muted,
                 ),
                 const SizedBox(width: 12),
-                Text(
-                  item.label,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
-                    color: selected ? AdminColors.primary : AdminColors.dark,
+                Expanded(
+                  child: Text(
+                    item.label,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: selected
+                          ? FontWeight.w800
+                          : FontWeight.w600,
+                      color: selected
+                          ? AdminColors.primary
+                          : AdminColors.dark,
+                    ),
                   ),
                 ),
               ],
@@ -234,7 +276,10 @@ class _AdminShellState extends State<AdminShell> {
             body: Row(
               children: [
                 _sidebar(),
-                const VerticalDivider(width: 1, color: AdminColors.border),
+                const VerticalDivider(
+                  width: 1,
+                  color: AdminColors.border,
+                ),
                 Expanded(child: _page()),
               ],
             ),
@@ -248,7 +293,9 @@ class _AdminShellState extends State<AdminShell> {
             title: Text(_items[_index].label),
             backgroundColor: Colors.white,
           ),
-          drawer: Drawer(child: _sidebar()),
+          drawer: Drawer(
+            child: _sidebar(),
+          ),
           body: _page(),
         );
       },

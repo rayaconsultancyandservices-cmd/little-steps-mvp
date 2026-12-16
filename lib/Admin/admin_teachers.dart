@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../widgets/class_syllabus.dart';
 import 'admin_state.dart';
 import 'admin_widgets.dart';
 
@@ -28,6 +29,7 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
       return;
     }
     String? selected = s.classes.any((c) => c.id == t.classId) ? t.classId : null;
+    String? syllabus; // null = बदल केला नाही
 
     final chosen = await showDialog<AdminClass>(
       context: context,
@@ -38,30 +40,41 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
           title: Text('Assign class to ${t.name}'),
           content: SizedBox(
             width: 380,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                AdminDropdown<String>(
-                  label: 'Class',
-                  width: 380,
-                  value: selected,
-                  items: [
-                    for (final c in s.classes)
-                      DropdownMenuItem(
-                        value: c.id,
-                        child: Text(c.className, overflow: TextOverflow.ellipsis),
-                      ),
-                  ],
-                  onChanged: (v) => setD(() => selected = v),
-                ),
-                const SizedBox(height: 10),
-                const Text(
-                  'The teacher will see this class (students, attendance, '
-                      'diary…) the next time they log in.',
-                  style: TextStyle(fontSize: 11, color: AdminColors.muted),
-                ),
-              ],
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  AdminDropdown<String>(
+                    label: 'Class',
+                    width: 380,
+                    value: selected,
+                    items: [
+                      for (final c in s.classes)
+                        DropdownMenuItem(
+                          value: c.id,
+                          child: Text(c.className, overflow: TextOverflow.ellipsis),
+                        ),
+                    ],
+                    onChanged: (v) => setD(() {
+                      selected = v;
+                      syllabus = null;
+                    }),
+                  ),
+                  const SizedBox(height: 12),
+                  if (selected != null)
+                    SyllabusField(
+                      key: ValueKey(selected),
+                      classId: selected!,
+                      onChanged: (v) => syllabus = v,
+                    ),
+                  const Text(
+                    'The teacher will see this class (students, attendance, '
+                        'diary…) the next time they log in.',
+                    style: TextStyle(fontSize: 11, color: AdminColors.muted),
+                  ),
+                ],
+              ),
             ),
           ),
           actions: [
@@ -86,6 +99,8 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
     if (chosen == null) return;
     try {
       await s.assignTeacher(t, chosen);
+      final text = syllabus;
+      if (text != null) await saveClassSyllabus(chosen.id, text);
       if (mounted) adminSnack(context, '${t.name} assigned to ${chosen.className}');
     } catch (e) {
       if (mounted) adminSnack(context, '$e', error: true);
