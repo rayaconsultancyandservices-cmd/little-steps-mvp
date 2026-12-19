@@ -533,7 +533,7 @@ class AdminState extends ChangeNotifier {
     _listen(
       _db.collectionGroup('practiceQuestions')
           .where('day', isGreaterThanOrEqualTo: from),
-      (snap) {
+          (snap) {
         practice = [for (final d in snap.docs) PracticeQuestion.fromDoc(d)]
           ..sort((a, b) => b.day.compareTo(a.day));
       },
@@ -542,7 +542,7 @@ class AdminState extends ChangeNotifier {
     _listen(
       _db.collectionGroup('practiceAttempts')
           .where('day', isGreaterThanOrEqualTo: from),
-      (snap) {
+          (snap) {
         practiceAttempts = [
           for (final d in snap.docs) PracticeAttempt.fromDoc(d),
         ];
@@ -922,7 +922,7 @@ class AdminState extends ChangeNotifier {
   // LEARNING: ACTIONS
   // =================================================================
   CollectionReference<Map<String, dynamic>> _classSub(
-          String classId, String name) =>
+      String classId, String name) =>
       _db.collection('classes').doc(classId).collection(name);
 
   Future<void> addLesson({
@@ -1018,6 +1018,7 @@ class AdminState extends ChangeNotifier {
     required String subject,
     required String title,
     required String details,
+    String chapter = '', // NEW: optional, Syllabus chapter number / name
     DateTime? dueDate,
   }) async {
     final batch = _db.batch();
@@ -1025,6 +1026,7 @@ class AdminState extends ChangeNotifier {
       batch.set(_classSub(cid, 'homework').doc(), {
         'classId': cid,
         'subject': subject,
+        'chapter': chapter.trim(),
         'title': title.trim(),
         'details': details.trim(),
         'dueDate': dueDate == null ? null : Timestamp.fromDate(dueDate),

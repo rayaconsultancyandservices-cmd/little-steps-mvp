@@ -154,14 +154,30 @@ class _AdminLearningContentScreenState
         'updatedAt': FieldValue.serverTimestamp(),
       };
 
+      // Admin QR/learning library keeps its existing top-level lesson record.
+      // Mirror the same lesson under the selected class so Teacher and Parent
+      // learning streams (classes/{classId}/lessons) receive the same content.
+      final lessonRef = _editingId == null
+          ? _lessons.doc()
+          : _lessons.doc(_editingId);
+      final classLessonRef = _db
+          .collection('classes')
+          .doc(_selectedClassId!)
+          .collection('lessons')
+          .doc(lessonRef.id);
+
       if (_editingId == null) {
         data['createdAt'] = FieldValue.serverTimestamp();
-        await _lessons.add(data);
-        _message('Lesson created successfully.');
-      } else {
-        await _lessons.doc(_editingId).update(data);
-        _message('Lesson updated successfully.');
       }
+
+      final batch = _db.batch();
+      batch.set(lessonRef, data, SetOptions(merge: true));
+      batch.set(classLessonRef, data, SetOptions(merge: true));
+      await batch.commit();
+
+      _message(_editingId == null
+          ? 'Lesson created successfully.'
+          : 'Lesson updated successfully.');
 
       if (mounted) _clearForm();
     } on FirebaseException catch (e) {
@@ -200,7 +216,20 @@ class _AdminLearningContentScreenState
     if (confirm != true) return;
 
     try {
-      await _lessons.doc(id).delete();
+      final lessonRef = _lessons.doc(id);
+      final lesson = await lessonRef.get();
+      final classId = (lesson.data()?['classId'] ?? '').toString();
+
+      final batch = _db.batch();
+      batch.delete(lessonRef);
+      if (classId.isNotEmpty) {
+        batch.delete(_db
+            .collection('classes')
+            .doc(classId)
+            .collection('lessons')
+            .doc(id));
+      }
+      await batch.commit();
       _message('Lesson deleted.');
     } on FirebaseException catch (e) {
       _message('Delete failed: ${e.message ?? e.code}');

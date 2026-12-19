@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import 'package:little_steps_mvp/Parents/parent_scan_screen.dar.dart';
 
 import '../state/app_state.dart';
 import '../widgets/parent_widgets.dart';
@@ -12,7 +13,9 @@ import 'parent_leave_screen.dart' show ParentLeaveScreen;
 import 'parent_message_screen.dart';
 import 'parent_notification_screen.dart';
 import 'parent_pickup_screen.dart' show ParentPickupScreen;
-import 'parent_scan_screen.dar.dart';
+import 'parent_learning_screen.dart' show ParentLearningScreen;
+import 'parent_learning_state.dart' show ParentLearning;
+
 
 /// Colour palette of the Parent app (cream page background).
 /// parent_shell.dart also uses this, so the tabs match the Home screen.
@@ -213,6 +216,7 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
           // बदल: Hero card आता tap करता येत नाही (Attendance आता quick-action मधून उघडतो).
           _heroCard(s),
           _quickActions(context, due != null, s.unreadMessages > 0),
+          _learningCard(context),
           if (s.pendingAckCount > 0) _ackBanner(s.pendingAckCount),
           if (due != null) _feeBanner(due, today),
           _photosCard(s),
@@ -791,6 +795,96 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
         item(Icons.qr_code_scanner_rounded, 'Scan',
                 () => _push(context, const ParentScanScreen())),
       ],
+    );
+  }
+
+  // ---------------------------------------------------------------
+  // 4b. LEARNING (Video lessons, tests, practice, homework, reports)
+  // ---------------------------------------------------------------
+  Widget _learningCard(BuildContext context) {
+    return AnimatedBuilder(
+      animation: ParentLearning.instance,
+      builder: (context, _) {
+        final l = ParentLearning.instance;
+        final newLessons = l.newLessons;
+        final tests = l.pendingTests.length;
+        final practice = l.todayPracticeLeft;
+        final homework = l.pendingHomework.length;
+        final alerts = newLessons + tests + practice + homework;
+
+        final parts = <String>[
+          if (newLessons > 0)
+            '$newLessons new lesson${newLessons == 1 ? '' : 's'}',
+          if (tests > 0) '$tests test${tests == 1 ? '' : 's'} to take',
+          if (practice > 0) '$practice practice for today',
+          if (homework > 0) '$homework homework pending',
+        ];
+        final note = parts.isEmpty
+            ? 'Video lessons, tests, practice & homework'
+            : parts.join(' · ');
+
+        return _Tap(
+          onTap: () => _push(context, const ParentLearningScreen()),
+          child: Container(
+            padding: const EdgeInsets.all(12),
+            decoration: _cardDecoration(),
+            child: Row(
+              children: [
+                Badge(
+                  isLabelVisible: alerts > 0,
+                  backgroundColor: ParentColors.danger,
+                  label: Text('$alerts'),
+                  child: Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: ParentColors.tint,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Icon(
+                      Icons.ondemand_video_rounded,
+                      color: ParentColors.primary,
+                      size: 22,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Learning',
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w900,
+                          color: ParentColors.dark,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        note,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 11,
+                          height: 1.3,
+                          fontWeight: FontWeight.w600,
+                          color: ParentColors.muted,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const Icon(
+                  Icons.chevron_right_rounded,
+                  color: ParentColors.muted,
+                ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 

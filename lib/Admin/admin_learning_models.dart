@@ -272,6 +272,7 @@ class AdminHomework {
     required this.title,
     required this.details,
     required this.completedBy,
+    this.chapter = '',
     this.dueDate,
     this.assignedAt,
   });
@@ -281,6 +282,9 @@ class AdminHomework {
   final String subject;
   final String title;
   final String details;
+  // NEW: optional chapter (number or name, same as in Syllabus) - Parent
+  // Syllabus screen मध्ये हा homework त्या chapter खाली दिसतो.
+  final String chapter;
   final List<String> completedBy; // student ids
   final DateTime? dueDate;
   final DateTime? assignedAt;
@@ -294,6 +298,7 @@ class AdminHomework {
       subject: _s(x['subject']),
       title: _s(x['title']),
       details: _s(x['details']),
+      chapter: _s(x['chapter']),
       completedBy: _strList(x['completedBy']),
       dueDate: _date(x['dueDate']),
       assignedAt: _date(x['assignedAt']),

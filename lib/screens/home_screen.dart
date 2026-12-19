@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 
 import '../state/app_state.dart';
 import '../widgets/class_syllabus.dart';
+import 'syllabus_screen.dart';
 import '../theme/app_colors.dart';
 import 'login_screen.dart';
 import '../services/auth_service.dart';
@@ -130,6 +132,8 @@ class _HomeScreenState extends State<HomeScreen> {
                             _buildEvents(s, now),
                             const SizedBox(height: 25),
                             SyllabusCard(classId: s.classId),
+                            const SizedBox(height: 25),
+                            _buildChapterProgress(s),
                             const SizedBox(height: 25),
                             _buildDiary(s),
                             const SizedBox(height: 25),
@@ -344,8 +348,9 @@ class _HomeScreenState extends State<HomeScreen> {
         const SizedBox(height: 14),
         LayoutBuilder(
           builder: (context, constraints) {
-            const gap = 11.0;
-            final width = (constraints.maxWidth - gap * 2) / 3;
+            const gap = 10.0;
+            // एका ओळीत 6 छोटे cards; screen पेक्षा जास्त असतील तर आडवं scroll होतं.
+            const width = 76.0;
 
             final tiles = <Widget>[
               _tile(
@@ -391,9 +396,31 @@ class _HomeScreenState extends State<HomeScreen> {
                 count: s.unreadMessages,
                 onTap: () => _go(5),
               ),
+              _tile(
+                width: width,
+                icon: Icons.checklist_rounded,
+                label: 'Syllabus',
+                color: const Color(0xFF2F8877),
+                light: const Color(0xFFDDF2EC),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const SyllabusScreen()),
+                ),
+              ),
             ];
 
-            return Wrap(spacing: gap, runSpacing: gap, children: tiles);
+            return SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              physics: const BouncingScrollPhysics(),
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Row(
+                children: [
+                  for (var i = 0; i < tiles.length; i++) ...[
+                    if (i > 0) const SizedBox(width: gap),
+                    tiles[i],
+                  ],
+                ],
+              ),
+            );
           },
         ),
       ],
@@ -414,14 +441,14 @@ class _HomeScreenState extends State<HomeScreen> {
       width: width,
       child: Material(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(19),
+        borderRadius: BorderRadius.circular(16),
         child: InkWell(
           onTap: onTap,
-          borderRadius: BorderRadius.circular(19),
+          borderRadius: BorderRadius.circular(16),
           child: Container(
-            padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 5),
+            padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(19),
+              borderRadius: BorderRadius.circular(16),
               border: Border.all(color: AppColors.border),
               boxShadow: [
                 BoxShadow(
@@ -437,13 +464,13 @@ class _HomeScreenState extends State<HomeScreen> {
                   clipBehavior: Clip.none,
                   children: [
                     Container(
-                      height: 48,
-                      width: 48,
+                      height: 38,
+                      width: 38,
                       decoration: BoxDecoration(
                         color: light,
-                        borderRadius: BorderRadius.circular(16),
+                        borderRadius: BorderRadius.circular(13),
                       ),
-                      child: Icon(icon, color: color, size: 24),
+                      child: Icon(icon, color: color, size: 20),
                     ),
                     if (count > 0)
                       Positioned(
@@ -467,7 +494,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                   ],
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 7),
                 Text(
                   label,
                   maxLines: 1,
@@ -475,7 +502,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   textAlign: TextAlign.center,
                   style: const TextStyle(
                     color: dark,
-                    fontSize: 10.5,
+                    fontSize: 10,
                     fontWeight: FontWeight.w800,
                   ),
                 ),
@@ -956,6 +983,211 @@ class _HomeScreenState extends State<HomeScreen> {
           }),
         ),
       ],
+    );
+  }
+
+  // Assigned-subject chapter progress. Existing class lesson records are used;
+  // no separate lesson collection or visual theme is introduced.
+  Widget _buildChapterProgress(AppState s) {
+    if (s.classId.isEmpty || s.uid.isEmpty) return const SizedBox.shrink();
+
+    return FutureBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+      future: FirebaseFirestore.instance.collection('users').doc(s.uid).get(),
+      builder: (context, userSnapshot) {
+        if (userSnapshot.connectionState == ConnectionState.waiting) {
+          return const SizedBox.shrink();
+        }
+        final userData = userSnapshot.data?.data() ?? <String, dynamic>{};
+        final rawSubjects = userData['assignedSubjects'];
+        final assignedSubjects = rawSubjects is Iterable
+            ? rawSubjects.map((e) => e.toString().trim().toLowerCase()).toSet()
+            : <String>{};
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _sectionHeader(
+              'Chapter Progress',
+              'Complete chapters for your assigned subjects',
+            ),
+            const SizedBox(height: 12),
+            if (assignedSubjects.isEmpty)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: const Color(0xFFE4ECEC)),
+                ),
+                child: const Text(
+                  'No subjects assigned yet. Please contact Admin.',
+                  style: TextStyle(fontSize: 12, color: muted),
+                ),
+              )
+            else
+              StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                stream: FirebaseFirestore.instance
+                    .collection('classes')
+                    .doc(s.classId)
+                    .collection('syllabusChapters')
+                    .snapshots(),
+                builder: (context, snapshot) {
+                  if (snapshot.hasError) {
+                    return const Text(
+                      'Could not load chapters.',
+                      style: TextStyle(fontSize: 12, color: muted),
+                    );
+                  }
+                  if (!snapshot.hasData) {
+                    return const Center(
+                      child: Padding(
+                        padding: EdgeInsets.all(12),
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                    );
+                  }
+
+                  final chapters = snapshot.data!.docs.where((doc) {
+                    final data = doc.data();
+                    final subject = (data['subject'] ?? '')
+                        .toString().trim().toLowerCase();
+                    return data['active'] != false &&
+                        subject.isNotEmpty && assignedSubjects.contains(subject);
+                  }).toList()
+                    ..sort((a, b) {
+                      final aNo = int.tryParse(
+                          (a.data()['chapterNumber'] ?? '').toString()) ??
+                          0;
+                      final bNo = int.tryParse(
+                          (b.data()['chapterNumber'] ?? '').toString()) ??
+                          0;
+                      return aNo.compareTo(bNo);
+                    });
+
+                  if (chapters.isEmpty) {
+                    return Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: const Color(0xFFE4ECEC)),
+                      ),
+                      child: const Text(
+                        'No chapters found for your assigned subjects.',
+                        style: TextStyle(fontSize: 12, color: muted),
+                      ),
+                    );
+                  }
+
+                  return Column(
+                    children: chapters.map((doc) {
+                      final data = doc.data();
+                      final subject = (data['subject'] ?? '').toString();
+                      final title = (data['chapterTitle'] ?? 'Untitled chapter').toString();
+                      final chapterNo = (data['chapterNumber'] ?? '').toString();
+                      final completed = data['status'] == 'completed';
+                      final subtitle = chapterNo.isEmpty
+                          ? subject
+                          : '$subject • Chapter $chapterNo';
+
+                      return Container(
+                        width: double.infinity,
+                        margin: const EdgeInsets.only(bottom: 10),
+                        padding: const EdgeInsets.all(13),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(color: const Color(0xFFE4ECEC)),
+                        ),
+                        child: Row(
+                          children: [
+                            Container(
+                              height: 38,
+                              width: 38,
+                              decoration: BoxDecoration(
+                                color: primary.withValues(alpha: 0.10),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: Icon(
+                                completed ? Icons.check_circle_rounded : Icons.menu_book_rounded,
+                                color: primary,
+                                size: 20,
+                              ),
+                            ),
+                            const SizedBox(width: 11),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(title,
+                                    style: const TextStyle(
+                                      color: dark, fontSize: 13,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Text(subtitle,
+                                    style: const TextStyle(fontSize: 10, color: muted),
+                                  ),
+                                  if (completed && data['completedOn'] is Timestamp)
+                                    Text(
+                                      'Completed: ${(data['completedOn'] as Timestamp).toDate().day}/${(data['completedOn'] as Timestamp).toDate().month}/${(data['completedOn'] as Timestamp).toDate().year}',
+                                      style: const TextStyle(fontSize: 10, color: primaryDark),
+                                    ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            if (completed)
+                              const Icon(Icons.check_circle, color: primary, size: 23)
+                            else
+                              SizedBox(
+                                height: 34,
+                                child: ElevatedButton(
+                                  onPressed: () async {
+                                    try {
+                                      await doc.reference.update({
+                                        'status': 'completed',
+                                        'completedOn': Timestamp.now(),
+                                        'completedBy': s.teacherName,
+                                      });
+                                      if (context.mounted) {
+                                        ScaffoldMessenger.of(context).showSnackBar(
+                                          const SnackBar(content: Text('Chapter marked as completed.')),
+                                        );
+                                      }
+                                    } catch (e) {
+                                      if (context.mounted) {
+                                        ScaffoldMessenger.of(context).showSnackBar(
+                                          SnackBar(content: Text('Could not update chapter: $e')),
+                                        );
+                                      }
+                                    }
+                                  },
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: primary,
+                                    foregroundColor: Colors.white,
+                                    elevation: 0,
+                                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                  ),
+                                  child: const Text('Done', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800)),
+                                ),
+                              ),
+                          ],
+                        ),
+                      );
+                    }).toList(),
+                  );
+                },
+              ),
+          ],
+        );
+      },
     );
   }
 

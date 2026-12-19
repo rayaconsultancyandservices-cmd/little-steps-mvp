@@ -8,6 +8,7 @@ import 'parent_learning_widgets.dart';
 import 'parent_lessons_screen.dart';
 import 'parent_practice_screen.dart';
 import 'parent_reports_screen.dart';
+import 'parent_syllabus_screen.dart';
 import 'parent_tests_screen.dart';
 
 /// Learning hub for parents: the child's learning progress (tests,
@@ -81,9 +82,9 @@ class ParentLearningScreen extends StatelessWidget {
                     Text(
                       sm.overall == null
                           ? 'Progress appears once your child takes a test, '
-                              'answers practice questions or homework is done.'
+                          'answers practice questions or homework is done.'
                           : 'Based on tests, homework, daily practice and '
-                              'attendance.',
+                          'attendance.',
                       style: const TextStyle(
                         fontSize: 11.5,
                         height: 1.35,
@@ -165,8 +166,8 @@ class ParentLearningScreen extends StatelessWidget {
         note: l.todayPractice.isEmpty
             ? 'Nothing today'
             : l.todayPracticeLeft == 0
-                ? 'Done today ✓'
-                : '${l.todayPracticeLeft} for today',
+            ? 'Done today ✓'
+            : '${l.todayPracticeLeft} for today',
         badge: l.todayPracticeLeft,
         page: const ParentPracticeScreen(),
       ),
@@ -194,6 +195,16 @@ class ParentLearningScreen extends StatelessWidget {
         badge: l.unreadReports,
         page: const ParentReportsScreen(),
       ),
+      _tile(
+        context,
+        icon: Icons.checklist_rounded,
+        fg: ParentColors.primary,
+        bg: ParentColors.tint,
+        title: 'Syllabus',
+        note: 'Chapters & progress',
+        badge: 0,
+        page: const ParentSyllabusScreen(),
+      ),
     ];
 
     return LayoutBuilder(
@@ -209,15 +220,15 @@ class ParentLearningScreen extends StatelessWidget {
   }
 
   Widget _tile(
-    BuildContext context, {
-    required IconData icon,
-    required Color fg,
-    required Color bg,
-    required String title,
-    required String note,
-    required int badge,
-    required Widget page,
-  }) {
+      BuildContext context, {
+        required IconData icon,
+        required Color fg,
+        required Color bg,
+        required String title,
+        required String note,
+        required int badge,
+        required Widget page,
+      }) {
     return LearnCard(
       onTap: () => open(context, page),
       padding: const EdgeInsets.all(12),

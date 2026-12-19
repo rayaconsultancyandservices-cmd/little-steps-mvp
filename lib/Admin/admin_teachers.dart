@@ -1,6 +1,8 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 
 import '../widgets/class_syllabus.dart';
+import 'admin_learning_models.dart' show kSubjects;
 import 'admin_state.dart';
 import 'admin_widgets.dart';
 
@@ -22,6 +24,15 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
     super.dispose();
   }
 
+  Future<List<String>> _assignedSubjects(String uid) async {
+    try {
+      final doc = await FirebaseFirestore.instance.collection('users').doc(uid).get();
+      final value = doc.data()?['assignedSubjects'];
+      if (value is List) return value.map((e) => e.toString()).toList();
+    } catch (_) {}
+    return <String>[];
+  }
+
   Future<void> _assign(AdminTeacher t) async {
     final s = AdminState.instance;
     if (s.classes.isEmpty) {
@@ -30,6 +41,7 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
     }
     String? selected = s.classes.any((c) => c.id == t.classId) ? t.classId : null;
     String? syllabus; // null = बदल केला नाही
+    final selectedSubjects = <String>{...(await _assignedSubjects(t.uid))};
 
     final chosen = await showDialog<AdminClass>(
       context: context,
@@ -39,7 +51,7 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
           surfaceTintColor: Colors.transparent,
           title: Text('Assign class to ${t.name}'),
           content: SizedBox(
-            width: 380,
+            width: 420,
             child: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -68,9 +80,37 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
                       classId: selected!,
                       onChanged: (v) => syllabus = v,
                     ),
+                  const SizedBox(height: 14),
+                  const Text('Assigned subjects',
+                      style: TextStyle(fontWeight: FontWeight.w800)),
+                  const SizedBox(height: 4),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 0,
+                    children: [
+                      for (final subject in kSubjects)
+                        SizedBox(
+                          width: 185,
+                          child: CheckboxListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            controlAffinity: ListTileControlAffinity.leading,
+                            title: Text(subject,
+                                style: const TextStyle(fontSize: 13)),
+                            value: selectedSubjects.contains(subject),
+                            onChanged: (checked) => setD(() {
+                              if (checked == true) {
+                                selectedSubjects.add(subject);
+                              } else {
+                                selectedSubjects.remove(subject);
+                              }
+                            }),
+                          ),
+                        ),
+                    ],
+                  ),
                   const Text(
-                    'The teacher will see this class (students, attendance, '
-                        'diary…) the next time they log in.',
+                    'The teacher will see the selected class and assigned subjects. You can assign more than one subject.',
                     style: TextStyle(fontSize: 11, color: AdminColors.muted),
                   ),
                 ],
@@ -99,6 +139,10 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
     if (chosen == null) return;
     try {
       await s.assignTeacher(t, chosen);
+      await FirebaseFirestore.instance.collection('users').doc(t.uid).set({
+        'assignedSubjects': selectedSubjects.toList()..sort(),
+        'assignmentUpdatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
       final text = syllabus;
       if (text != null) await saveClassSyllabus(chosen.id, text);
       if (mounted) adminSnack(context, '${t.name} assigned to ${chosen.className}');

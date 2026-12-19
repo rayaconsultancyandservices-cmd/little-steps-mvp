@@ -1,5 +1,6 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 /// वर्गाचा syllabus: classes/{classId} मधल्या `syllabus` field मध्ये राहतो.
 /// त्यामुळे त्या वर्गातील सर्व students आणि teacher ला तोच दिसतो.
@@ -147,6 +148,7 @@ class _SyllabusFieldState extends State<SyllabusField> {
 }
 
 /// Parent आणि Teacher app मध्ये syllabus दाखवणारा card (live).
+/// Board, लिहिलेला syllabus आणि Admin ने upload केलेले विषयानुसार PDFs दाखवतो.
 class SyllabusCard extends StatelessWidget {
   const SyllabusCard({super.key, required this.classId});
 
@@ -173,45 +175,144 @@ class SyllabusCard extends StatelessWidget {
     );
   }
 
+  Future<void> _open(BuildContext context, String url) async {
+    final uri = Uri.tryParse(url);
+    var ok = false;
+    if (uri != null) {
+      try {
+        ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      } catch (_) {}
+    }
+    if (!ok && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not open the PDF.')),
+      );
+    }
+  }
+
+  Widget _pdfRow(BuildContext context, Map<String, dynamic> f) {
+    final subject = (f['subject'] ?? '').toString();
+    final name = (f['fileName'] ?? '').toString();
+    final url = (f['url'] ?? '').toString();
+    return InkWell(
+      borderRadius: BorderRadius.circular(10),
+      onTap: url.isEmpty ? null : () => _open(context, url),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Row(
+          children: [
+            const Icon(Icons.picture_as_pdf_rounded,
+                size: 22, color: Color(0xFFE36B61)),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    subject,
+                    style: const TextStyle(
+                        fontSize: 13.5, fontWeight: FontWeight.w800),
+                  ),
+                  if (name.isNotEmpty)
+                    Text(
+                      name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                          fontSize: 11.5, color: Color(0x99000000)),
+                    ),
+                ],
+              ),
+            ),
+            const Text(
+              'Open',
+              style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
+            ),
+            const Icon(Icons.open_in_new_rounded, size: 16),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (classId.isEmpty) return const SizedBox.shrink();
     return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
       stream: _classDoc(classId).snapshots(),
       builder: (context, snap) {
-        final text = (snap.data?.data()?['syllabus'] ?? '').toString().trim();
-        return Container(
-          width: double.infinity,
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: const Color(0x1F000000)),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Row(
+        final data = snap.data?.data();
+        final text = (data?['syllabus'] ?? '').toString().trim();
+        final board = (data?['board'] ?? '').toString().trim();
+
+        return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+          stream: _classDoc(classId).collection('syllabusFiles').snapshots(),
+          builder: (context, fsnap) {
+            // PDF list न मिळाल्यास (उदा. rules) फक्त लिहिलेला syllabus दाखवतो.
+            final docs = fsnap.data?.docs ??
+                <QueryDocumentSnapshot<Map<String, dynamic>>>[];
+            final files = [for (final d in docs) d.data()]
+              ..sort((a, b) => (a['subject'] ?? '')
+                  .toString()
+                  .compareTo((b['subject'] ?? '').toString()));
+
+            return Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: const Color(0x1F000000)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Icon(Icons.menu_book_rounded, size: 18),
-                  SizedBox(width: 8),
-                  Text(
-                    'Syllabus',
-                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w900),
+                  Row(
+                    children: [
+                      const Icon(Icons.menu_book_rounded, size: 18),
+                      const SizedBox(width: 8),
+                      const Text(
+                        'Syllabus',
+                        style: TextStyle(
+                            fontSize: 15, fontWeight: FontWeight.w900),
+                      ),
+                      if (board.isNotEmpty) ...[
+                        const SizedBox(width: 10),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 9, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: const Color(0x14000000),
+                            borderRadius: BorderRadius.circular(20),
+                          ),
+                          child: Text(
+                            board,
+                            style: const TextStyle(
+                                fontSize: 11.5, fontWeight: FontWeight.w800),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
+                  const SizedBox(height: 10),
+                  if (snap.hasError)
+                    const Text('Could not load the syllabus.')
+                  else if (!snap.hasData)
+                    const Text('Loading…')
+                  else if (text.isEmpty && files.isEmpty)
+                      const Text('Syllabus has not been added yet.')
+                    else ...[
+                        for (final line in text.split('\n'))
+                          if (line.trim().isNotEmpty) _line(line),
+                        if (files.isNotEmpty) ...[
+                          if (text.isNotEmpty) const Divider(height: 18),
+                          for (final f in files) _pdfRow(context, f),
+                        ],
+                      ],
                 ],
               ),
-              const SizedBox(height: 10),
-              if (snap.hasError)
-                const Text('Could not load the syllabus.')
-              else if (!snap.hasData)
-                const Text('Loading…')
-              else if (text.isEmpty)
-                  const Text('Syllabus has not been added yet.')
-                else
-                  for (final line in text.split('\n')) _line(line),
-            ],
-          ),
+            );
+          },
         );
       },
     );

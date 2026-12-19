@@ -56,6 +56,7 @@ class _AdminHomeworkScreenState extends State<AdminHomeworkScreen> {
     final formKey = GlobalKey<FormState>();
     final title = TextEditingController();
     final details = TextEditingController();
+    final chapter = TextEditingController(); // NEW: optional
     var subject = kSubjects.first;
     DateTime? due = DateTime.now().add(const Duration(days: 1));
     final target = ClassTargetController();
@@ -70,7 +71,7 @@ class _AdminHomeworkScreenState extends State<AdminHomeworkScreen> {
       title: 'Assign homework',
       submitText: 'Assign',
       onSubmit: (_) =>
-          formKey.currentState!.validate() && target.selectedIds(s).isNotEmpty,
+      formKey.currentState!.validate() && target.selectedIds(s).isNotEmpty,
       body: (ctx, setD) => Form(
         key: formKey,
         child: Column(
@@ -86,9 +87,20 @@ class _AdminHomeworkScreenState extends State<AdminHomeworkScreen> {
                 Expanded(
                     child: subjectField(subject, (v) => setD(() => subject = v))),
                 const SizedBox(width: 12),
-                dateButton(ctx, 'Due date', due, (d) => setD(() => due = d)),
+                // NEW: optional chapter (Syllabus मधला नंबर, उदा. 3)
+                Expanded(
+                  child: TextFormField(
+                    controller: chapter,
+                    decoration: const InputDecoration(
+                      labelText: 'Chapter (optional)',
+                      hintText: 'e.g. 3',
+                    ),
+                  ),
+                ),
               ],
             ),
+            const SizedBox(height: 12),
+            dateButton(ctx, 'Due date', due, (d) => setD(() => due = d)),
             const SizedBox(height: 14),
             ClassTargetPicker(controller: target, onChanged: () => setD(() {})),
           ],
@@ -102,6 +114,7 @@ class _AdminHomeworkScreenState extends State<AdminHomeworkScreen> {
       await s.addHomework(
         classIds: ids,
         subject: subject,
+        chapter: chapter.text,
         title: title.text,
         details: details.text,
         dueDate: due,
@@ -260,7 +273,7 @@ class _AdminHomeworkScreenState extends State<AdminHomeworkScreen> {
           ],
           rows: [
             for (final h in list)
-              () {
+                  () {
                 final n = s.studentsOfClass(h.classId).length;
                 final done = h.completedBy.length;
                 final overdue = h.dueDate != null &&
@@ -270,14 +283,16 @@ class _AdminHomeworkScreenState extends State<AdminHomeworkScreen> {
                   selected: h.id == _openHw,
                   cells: [
                     cellText(h.title, bold: true),
-                    cellText(h.subject),
+                    cellText(h.chapter.isEmpty
+                        ? h.subject
+                        : '${h.subject} · Ch ${h.chapter}'),
                     cellText(s.classNameOf(h.classId)),
                     cellText(fmtDate(h.assignedAt)),
                     DataCell(overdue
                         ? StatusChip('${fmtDate(h.dueDate)} · overdue',
-                            AdminColors.red)
+                        AdminColors.red)
                         : Text(fmtDate(h.dueDate),
-                            style: const TextStyle(fontSize: 13))),
+                        style: const TextStyle(fontSize: 13))),
                     DataCell(Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
@@ -296,7 +311,7 @@ class _AdminHomeworkScreenState extends State<AdminHomeworkScreen> {
                           icon: const Icon(Icons.checklist_rounded,
                               size: 19, color: AdminColors.blue),
                           onPressed: () => setState(() =>
-                              _openHw = _openHw == h.id ? null : h.id),
+                          _openHw = _openHw == h.id ? null : h.id),
                         ),
                         IconButton(
                           tooltip: 'Delete',
@@ -325,7 +340,7 @@ class _AdminHomeworkScreenState extends State<AdminHomeworkScreen> {
             children: [
               Text(open.details,
                   style:
-                      const TextStyle(fontSize: 13, color: AdminColors.muted)),
+                  const TextStyle(fontSize: 13, color: AdminColors.muted)),
               const SizedBox(height: 12),
               Wrap(
                 spacing: 8,
@@ -399,7 +414,7 @@ class _AdminHomeworkScreenState extends State<AdminHomeworkScreen> {
               ],
               rows: [
                 for (final st in students)
-                  () {
+                      () {
                     final sm = s.summaryOfStudent(st);
                     return DataRow(cells: [
                       cellText('${st.rollNo}'),
@@ -435,11 +450,11 @@ class _AdminHomeworkScreenState extends State<AdminHomeworkScreen> {
                   : () => _sendReports(students),
               icon: _sending
                   ? const SizedBox(
-                      height: 16,
-                      width: 16,
-                      child: CircularProgressIndicator(
-                          strokeWidth: 2, color: Colors.white),
-                    )
+                height: 16,
+                width: 16,
+                child: CircularProgressIndicator(
+                    strokeWidth: 2, color: Colors.white),
+              )
                   : const Icon(Icons.send_rounded, size: 18),
               label: Text('Send reports to ${students.length} parents'),
             ),
