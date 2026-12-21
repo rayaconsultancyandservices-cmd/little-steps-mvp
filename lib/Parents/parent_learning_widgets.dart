@@ -163,6 +163,7 @@ class LearnCard extends StatelessWidget {
           child: Ink(
             padding: padding,
             decoration: BoxDecoration(
+              color: color,
               borderRadius: BorderRadius.circular(16),
               border: Border.all(color: ParentColors.border),
               boxShadow: const [
@@ -207,12 +208,12 @@ class LearnChip extends StatelessWidget {
 /// Icon in a tinted rounded square.
 class LearnIconBox extends StatelessWidget {
   const LearnIconBox(
-    this.icon, {
-    super.key,
-    this.fg = ParentColors.primary,
-    this.bg = ParentColors.tint,
-    this.size = 40,
-  });
+      this.icon, {
+        super.key,
+        this.fg = ParentColors.primary,
+        this.bg = ParentColors.tint,
+        this.size = 40,
+      });
 
   final IconData icon;
   final Color fg;
@@ -317,7 +318,7 @@ class LearnBar extends StatelessWidget {
                 Text(
                   '$detail  ',
                   style:
-                      const TextStyle(fontSize: 10.5, color: ParentColors.muted),
+                  const TextStyle(fontSize: 10.5, color: ParentColors.muted),
                 ),
               Text(
                 learnPct(pct),

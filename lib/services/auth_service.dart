@@ -56,6 +56,11 @@ class AuthService {
   // ------------------------------------------------------------------
   // TEACHER
   // ------------------------------------------------------------------
+  /// CHANGED: Teacher स्वतः register करू शकत नाही.
+  /// Teacher चं account फक्त Admin panel मधून (Admin -> Teachers -> Add teacher)
+  /// बनतं. जुना Register screen चुकून उघडला तरी इथे काहीही बनत नाही; फक्त
+  /// message परत जातो. (Signature तसाच ठेवलाय म्हणून register_screen.dart
+  /// मध्ये बदल न करता compile होतो.)
   static Future<String?> registerTeacher({
     required String name,
     required String email,
@@ -65,52 +70,44 @@ class AuthService {
     required String className,
     required String password,
   }) async {
-    User? user;
-    try {
-      final cred = await _auth.createUserWithEmailAndPassword(
-        email: _email(email),
-        password: password,
-      );
-      user = cred.user!;
-      final classId = classIdFor(school, className);
-
-      await _db.collection('users').doc(user.uid).set({
-        'role': 'teacher',
-        'name': name.trim(),
-        'email': _email(email),
-        'phone': phone.trim(),
-        'schoolName': school.trim(),
-        'employeeId': employeeId.trim(),
-        'className': className,
-        'classId': classId,
-        'createdAt': Timestamp.now(),
-      });
-
-      await _db.collection('classes').doc(classId).set({
-        'teacherName': name.trim(),
-        'className': className,
-        'schoolName': school.trim(),
-        'teacherUid': user.uid,
-      }, SetOptions(merge: true));
-
-      // Register झाल्यावर login screen वर परत जातो, म्हणून sign out.
-      await _auth.signOut();
-      return null;
-    } catch (e) {
-      // अर्धवट बनलेलं account काढून टाकतो म्हणजे परत register करता येईल.
-      try {
-        await user?.delete();
-      } catch (_) {}
-      return _message(e);
-    }
+    return 'Teacher accounts are created by the school Admin. '
+        'Please login with the email and password given by the Admin.';
   }
 
+  /// Teacher login: फक्त Admin ने बनवलेल्या (registered) email ने login होतो.
+  /// तपासण्या:
+  ///  1. Firebase Auth मध्ये email + password बरोबर असावा.
+  ///  2. `users/{uid}` profile असावी (Admin ने बनवलेली) आणि role = teacher.
+  ///  3. Admin ने Teacher ला class दिलेली असावी (classId रिकामा नसावा).
+  ///  4. Admin ने Teacher ला block (approved = false) केलेला नसावा.
   static Future<String?> loginTeacher(String email, String password) async {
     try {
       await _auth.signInWithEmailAndPassword(
         email: _email(email),
         password: password,
       );
+
+      final user = _auth.currentUser!;
+      final udoc = await _db.collection('users').doc(user.uid).get();
+      if (!udoc.exists) {
+        await signOut();
+        return 'This email is not registered by the school. '
+            'Please contact the Admin.';
+      }
+      final u = udoc.data()!;
+      if ((u['role'] ?? '') != 'teacher') {
+        await signOut();
+        return 'This is not a Teacher account. Please use the Parent app.';
+      }
+      if (u['approved'] == false) {
+        await signOut();
+        return 'Your account is disabled. Please contact the Admin.';
+      }
+      if (((u['classId'] ?? '') as String).isEmpty) {
+        await signOut();
+        return 'No class is assigned to you yet. Please contact the Admin.';
+      }
+
       final err = await AppState.instance.startSession();
       if (err != null) {
         await signOut();
@@ -121,6 +118,14 @@ class AuthService {
         return 'This is not a Teacher account. Please use the Parent app.';
       }
       return null;
+    } on FirebaseAuthException catch (e) {
+      if (e.code == 'user-not-found' ||
+          e.code == 'wrong-password' ||
+          e.code == 'invalid-credential') {
+        return 'Wrong email or password. Teacher accounts are created by '
+            'the school Admin - use the email given by the Admin.';
+      }
+      return _message(e);
     } catch (e) {
       return _message(e);
     }

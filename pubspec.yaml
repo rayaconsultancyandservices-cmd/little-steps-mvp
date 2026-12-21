@@ -43,6 +43,8 @@ dependencies:
   image: any                         # फोटो decode / crop / resize
   path_provider: any                 # ML Kit साठी temp file
   qr_flutter: ^4.1.0
+  firebase_ai: ^5.3.0
+  firebase_app_check: ^0.5.3
 
 dev_dependencies:
   flutter_test:
