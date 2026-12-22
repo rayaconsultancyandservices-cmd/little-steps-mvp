@@ -1,5 +1,10 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../state/app_state.dart';
 import '../theme/app_colors.dart';
@@ -7,8 +12,9 @@ import '../widgets/app_button.dart';
 import '../widgets/page_app_bar.dart';
 
 class _Photo {
-  _Photo(this.colorIndex, [Set<String>? tags]) : tags = tags ?? <String>{};
+  _Photo(this.bytes, this.colorIndex) : tags = <String>{};
 
+  final Uint8List bytes; // camera / gallery मधला खरा फोटो
   final int colorIndex;
   final Set<String> tags;
 }
@@ -30,32 +36,13 @@ class _PhotosScreenState extends State<PhotosScreen> {
 
   static const int _maxPhotos = 10;
 
-  static const List<Color> _tileBg = [
-    Color(0xFFFFE3DC),
-    Color(0xFFFFEBCF),
-    Color(0xFFDCEBFF),
-    Color(0xFFD9F1E8),
-    Color(0xFFE6E0FA),
-    Color(0xFFFFDDE0),
-  ];
+  // Spark plan: फोटो Firestore document मध्येच (base64) साठवतो.
+  // एका document ची मर्यादा 1 MB, म्हणून फोटो लहान करतो.
+  static const double _maxSide = 1024;
+  static const int _quality = 60;
+  static const int _maxBytes = 700000;
 
-  static const List<Color> _tileFg = [
-    Color(0xFFE8765B),
-    Color(0xFFE59A2E),
-    Color(0xFF4A8EE8),
-    Color(0xFF2E9E7B),
-    Color(0xFF7C5CE6),
-    Color(0xFFE0535F),
-  ];
-
-  static const List<IconData> _photoIcons = [
-    Icons.palette_rounded,
-    Icons.toys_rounded,
-    Icons.menu_book_rounded,
-    Icons.music_note_rounded,
-    Icons.sports_soccer_rounded,
-    Icons.celebration_rounded,
-  ];
+  final ImagePicker _picker = ImagePicker();
 
   // खरी मुलं: class च्या Firestore students मधून (पहिलं नाव) – dummy नावं काढली.
   List<String> get _children => [
@@ -78,6 +65,29 @@ class _PhotosScreenState extends State<PhotosScreen> {
   int _counter = 0;
   String? _activity;
   bool _sending = false;
+  bool _picking = false;
+  DateTime? _date; // null = आज
+
+  String get _dateText {
+    final d = _date;
+    if (d == null) return 'Today';
+    final y = DateTime.now().subtract(const Duration(days: 1));
+    return AppState.sameDay(d, y) ? 'Yesterday' : AppState.dateLabel(d);
+  }
+
+  Future<void> _pickDate() async {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _date ?? today,
+      firstDate: today.subtract(const Duration(days: 30)),
+      lastDate: today,
+      helpText: 'Photos are from which day?',
+    );
+    if (picked == null || !mounted) return;
+    setState(() => _date = AppState.sameDay(picked, today) ? null : picked);
+  }
 
   // सुरुवातीला रिकामी list – teacher स्वतः photos जोडतो.
   final List<_Photo> _photos = [];
@@ -125,31 +135,74 @@ class _PhotosScreenState extends State<PhotosScreen> {
   // ---------------------------------------------------------------
   // ACTIONS
   // ---------------------------------------------------------------
-  void _addPhotos(String source, int howMany) {
-    final room = _maxPhotos - _photos.length;
-
-    if (room <= 0) {
+  bool _canAdd() {
+    if (_picking || _sending) return false;
+    if (_photos.length >= _maxPhotos) {
       _msg('You can send up to $_maxPhotos photos at a time.');
-      return;
+      return false;
+    }
+    return true;
+  }
+
+  Future<void> _openCamera() async {
+    if (!_canAdd()) return;
+    _picking = true;
+    try {
+      final file = await _picker.pickImage(
+        source: ImageSource.camera,
+        maxWidth: _maxSide,
+        maxHeight: _maxSide,
+        imageQuality: _quality,
+      );
+      if (file != null) await _addFiles([file]);
+    } catch (_) {
+      if (mounted) {
+        _msg('Could not open camera. Please allow camera permission.');
+      }
+    } finally {
+      _picking = false;
+    }
+  }
+
+  Future<void> _openGallery() async {
+    if (!_canAdd()) return;
+    _picking = true;
+    try {
+      final files = await _picker.pickMultiImage(
+        maxWidth: _maxSide,
+        maxHeight: _maxSide,
+        imageQuality: _quality,
+      );
+      await _addFiles(files);
+    } catch (_) {
+      if (mounted) _msg('Could not open gallery.');
+    } finally {
+      _picking = false;
+    }
+  }
+
+  Future<void> _addFiles(List<XFile> files) async {
+    var skippedBig = 0;
+    var skippedLimit = 0;
+
+    for (final file in files) {
+      final bytes = await file.readAsBytes();
+      if (!mounted) return;
+      if (_photos.length >= _maxPhotos) {
+        skippedLimit++;
+      } else if (bytes.length > _maxBytes) {
+        skippedBig++;
+      } else {
+        HapticFeedback.selectionClick();
+        setState(() => _photos.add(_Photo(bytes, _counter++ % 4)));
+      }
     }
 
-    final toAdd = howMany > room ? room : howMany;
-
-    HapticFeedback.selectionClick();
-
-    setState(() {
-      for (var i = 0; i < toAdd; i++) {
-        // खोटं auto-tag नाही: teacher स्वतः मुलांना tag करतो.
-        _photos.add(_Photo(_counter % _tileBg.length));
-        _counter++;
-      }
-    });
-
-    _msg(
-      toAdd == 1
-          ? 'Photo added from $source.'
-          : '$toAdd photos added from $source.',
-    );
+    if (skippedBig > 0) {
+      _msg('$skippedBig photo(s) are too large and were not added.');
+    } else if (skippedLimit > 0) {
+      _msg('Only $_maxPhotos photos can be sent at a time.');
+    }
   }
 
   void _removePhoto(int index) {
@@ -217,6 +270,7 @@ class _PhotosScreenState extends State<PhotosScreen> {
         ),
         content: Text(
           '$count $photoWord will be shared with $audience.'
+              '\nDate: $_dateText'
               '${_activity != null ? '\nActivity: $_activity' : ''}'
               '${_caption.text.trim().isNotEmpty ? '\nCaption: ${_caption.text.trim()}' : ''}',
           style: const TextStyle(fontSize: 12.5, height: 1.6),
@@ -242,10 +296,7 @@ class _PhotosScreenState extends State<PhotosScreen> {
     if (confirmed != true || !mounted) return;
 
     setState(() => _sending = true);
-    await Future<void>.delayed(const Duration(milliseconds: 500));
-    if (!mounted) return;
 
-    // FIX 5: आता खरे tags, caption आणि whole-class माहिती AppState ला जाते.
     // - "Selected children" mode: प्रत्येक photo वर tag केलेल्या मुलांची नावं.
     // - "Whole class" mode: tags रिकामे (सगळ्या वर्गाला दिसतात).
     final isWholeClass = _mode == 1;
@@ -260,25 +311,45 @@ class _PhotosScreenState extends State<PhotosScreen> {
           (p) => SharedPhoto(
         p.colorIndex,
         isWholeClass ? <String>[] : p.tags.toList(),
+        url: 'data:image/jpeg;base64,${base64Encode(p.bytes)}',
       ),
     )
         .toList();
 
-    AppState.instance.addPhotos(
-      count,
-      photos: sharedPhotos,
-      caption: fullCaption,
-      wholeClass: isWholeClass,
-    );
+    var queued = false;
+    try {
+      await AppState.instance
+          .addPhotos(
+        count,
+        photos: sharedPhotos,
+        caption: fullCaption,
+        wholeClass: isWholeClass,
+        date: _date,
+      )
+          .timeout(const Duration(seconds: 40));
+    } on TimeoutException {
+      queued = true; // Firestore internet आल्यावर पाठवतो
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _sending = false);
+      _msg('Could not send photos: $e');
+      return;
+    }
+    if (!mounted) return;
 
     setState(() {
       _sending = false;
       _photos.clear();
       _caption.clear();
       _activity = null;
+      _date = null;
     });
 
-    _msg('$count $photoWord shared with $audience.');
+    _msg(
+      queued
+          ? 'Internet is slow. Photos will be sent when the connection is back.'
+          : '$count $photoWord shared with $audience.',
+    );
   }
 
   // ---------------------------------------------------------------
@@ -426,7 +497,6 @@ class _PhotosScreenState extends State<PhotosScreen> {
   // ---------------------------------------------------------------
   void _preview(int index) {
     final photo = _photos[index];
-    final colorIndex = photo.colorIndex % _tileBg.length;
 
     showDialog<void>(
       context: context,
@@ -440,17 +510,13 @@ class _PhotosScreenState extends State<PhotosScreen> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Container(
-                height: 220,
-                width: double.infinity,
-                decoration: BoxDecoration(
-                  color: _tileBg[colorIndex],
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                child: Icon(
-                  _photoIcons[colorIndex],
-                  size: 80,
-                  color: _tileFg[colorIndex],
+              ClipRRect(
+                borderRadius: BorderRadius.circular(16),
+                child: Container(
+                  height: 220,
+                  width: double.infinity,
+                  color: const Color(0xFFF1F4F3),
+                  child: Image.memory(photo.bytes, fit: BoxFit.contain),
                 ),
               ),
               const SizedBox(height: 12),
@@ -557,7 +623,7 @@ class _PhotosScreenState extends State<PhotosScreen> {
       backgroundColor: const Color(0xFFF5F8F6),
       appBar: buildPageAppBar(
         title: 'Photos',
-        subtitle: '${AppState.instance.className} · Today',
+        subtitle: '${AppState.instance.className} · $_dateText',
         onBack: widget.onBack,
       ),
       body: Column(
@@ -573,6 +639,17 @@ class _PhotosScreenState extends State<PhotosScreen> {
 
                 const SizedBox(height: 14),
 
+                // PHOTO DATE
+                _sectionLabel('PHOTO DATE'),
+                const SizedBox(height: 7),
+                _sourceButton(
+                  title: _dateText,
+                  icon: Icons.calendar_today_rounded,
+                  onTap: _pickDate,
+                ),
+
+                const SizedBox(height: 14),
+
                 // CAMERA / GALLERY (compact)
                 _sectionLabel('ADD PHOTOS'),
                 const SizedBox(height: 7),
@@ -582,7 +659,7 @@ class _PhotosScreenState extends State<PhotosScreen> {
                       child: _sourceButton(
                         title: 'Camera',
                         icon: Icons.camera_alt_rounded,
-                        onTap: () => _addPhotos('Camera', 1),
+                        onTap: _openCamera,
                       ),
                     ),
                     const SizedBox(width: 9),
@@ -590,7 +667,7 @@ class _PhotosScreenState extends State<PhotosScreen> {
                       child: _sourceButton(
                         title: 'Gallery',
                         icon: Icons.photo_library_rounded,
-                        onTap: () => _addPhotos('Gallery', 3),
+                        onTap: _openGallery,
                       ),
                     ),
                   ],
@@ -966,14 +1043,12 @@ class _PhotosScreenState extends State<PhotosScreen> {
   }
 
   Widget _photoTile(_Photo photo, int index, bool noTag) {
-    final colorIndex = photo.colorIndex % _tileBg.length;
-
     return InkWell(
       onTap: () => _preview(index),
       borderRadius: BorderRadius.circular(15),
       child: Container(
         decoration: BoxDecoration(
-          color: _tileBg[colorIndex],
+          color: const Color(0xFFF1F4F3),
           borderRadius: BorderRadius.circular(15),
           border: Border.all(
             color: noTag ? _warn : Colors.white,
@@ -982,11 +1057,15 @@ class _PhotosScreenState extends State<PhotosScreen> {
         ),
         child: Stack(
           children: [
-            Center(
-              child: Icon(
-                _photoIcons[colorIndex],
-                color: _tileFg[colorIndex],
-                size: 34,
+            Positioned.fill(
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(14),
+                child: Image.memory(
+                  photo.bytes,
+                  fit: BoxFit.cover,
+                  cacheWidth: 360,
+                  gaplessPlayback: true,
+                ),
               ),
             ),
             Positioned(

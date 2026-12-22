@@ -870,11 +870,16 @@ class AppState extends ChangeNotifier {
         List<SharedPhoto>? photos,
         String caption = '',
         bool wholeClass = false,
+        DateTime? date, // फोटो कोणत्या दिवसाचे (null = आज)
       }) async {
     final list = (photos != null && photos.isNotEmpty)
         ? photos
         : List.generate(count, (i) => SharedPhoto(i % 4, const []));
-    final now = DateTime.now();
+    final today = DateTime.now();
+    // निवडलेली तारीख + आत्ताची वेळ (क्रम नीट राहावा म्हणून).
+    final now = date == null
+        ? today
+        : DateTime(date.year, date.month, date.day, today.hour, today.minute);
     final batchId = _db.collection('classes').doc().id;
     final batch = _db.batch();
 
