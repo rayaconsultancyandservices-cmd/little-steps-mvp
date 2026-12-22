@@ -9,10 +9,11 @@ import 'package:url_launcher/url_launcher.dart';
 import '../state/app_state.dart';
 import 'parent_home_screen.dart' show ParentColors;
 
-/// Parent · Scan & Learn (पुस्तकातल्या धड्यावरचा QR स्कॅन करतो)
+/// Parent · Scan & Learn (कोणताही QR स्कॅन करतो)
 ///
-///  - QR मध्ये फक्त एक छोटा कोड असतो:  ls:c4-eng-01
-///    (ls: ने सुरू न होणारे QR नाकारले जातात — बनावट link कधीच उघडत नाही)
+///  - QR मध्ये web link असेल (http / https / www.) तर ती थेट browser मध्ये उघडते.
+///  - QR मध्ये धड्याचा कोड असेल (ls:c4-eng-01) तर app मधली lesson screen उघडते.
+///  - इतर मजकूर असेल तर तो दाखवतो (Copy / Search on web).
 ///  - कोड Firestore मधल्या `lessons` collection मध्ये `code` field वर शोधला जातो
 ///    (`ls:c4-eng-01` किंवा `c4-eng-01` दोन्ही प्रकारे साठवलेला चालतो)
 ///  - धडा सापडला की [onLesson] ला दिला जातो. तो दिला नसेल तर पूर्ण धड्याची
@@ -89,6 +90,10 @@ class _ParentScanScreenState extends State<ParentScanScreen>
   String? _message;
   Timer? _messageTimer;
 
+  // तोच QR लगेच पुन्हा उघडू नये म्हणून.
+  String? _lastRaw;
+  DateTime _lastAt = DateTime.fromMillisecondsSinceEpoch(0);
+
   @override
   void initState() {
     super.initState();
@@ -107,6 +112,7 @@ class _ParentScanScreenState extends State<ParentScanScreen>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      _lastAt = DateTime.now(); // browser मधून परत आल्यावर
       if (!_busy) unawaited(_safeStart());
     } else {
       unawaited(_safeStop());
@@ -139,7 +145,71 @@ class _ParentScanScreenState extends State<ParentScanScreen>
       }
     }
     if (raw == null) return;
+    if (raw == _lastRaw &&
+        DateTime.now().difference(_lastAt) < const Duration(seconds: 4)) {
+      return;
+    }
     await _handleCode(raw);
+  }
+
+  /// मजकूर web link असेल तर Uri, नाहीतर null.
+  Uri? _webLink(String raw) {
+    var text = raw.trim();
+    // "www.abc.com" किंवा "abc.com/page" ला https:// जोडतो.
+    final bare = RegExp(r'^([A-Za-z0-9-]+\.)+[A-Za-z]{2,}([/?#]\S*)?$');
+    if (bare.hasMatch(text)) text = 'https://$text';
+    final uri = Uri.tryParse(text);
+    if (uri == null || uri.host.isEmpty) return null;
+    return (uri.scheme == 'http' || uri.scheme == 'https') ? uri : null;
+  }
+
+  Future<void> _openInBrowser(Uri uri) async {
+    var opened = false;
+    try {
+      opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } catch (_) {}
+    if (!opened) _showMessage('Could not open this link.');
+  }
+
+  /// link नसलेला आणि धड्याचा कोड नसलेला मजकूर.
+  Future<void> _showText(String text) {
+    return showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.transparent,
+        title: const Text(
+          'QR content',
+          style: TextStyle(
+            fontWeight: FontWeight.w900,
+            color: ParentColors.dark,
+          ),
+        ),
+        content: SingleChildScrollView(child: SelectableText(text)),
+        actions: [
+          TextButton(
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: text));
+              if (dialogContext.mounted) Navigator.pop(dialogContext);
+            },
+            child: const Text('Copy'),
+          ),
+          TextButton(
+            onPressed: () {
+              Navigator.pop(dialogContext);
+              unawaited(_openInBrowser(
+                Uri.https('www.google.com', '/search', {'q': text}),
+              ));
+            },
+            child: const Text('Search on web'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
   }
 
   /// 'ls:c4-eng-01' -> 'c4-eng-01'.  चुकीचं असेल तर null.
@@ -159,20 +229,32 @@ class _ParentScanScreenState extends State<ParentScanScreen>
 
   Future<void> _handleCode(String raw, {bool manual = false}) async {
     if (_busy) return;
+    _lastRaw = raw;
     setState(() {
       _busy = true;
       _message = null;
     });
     HapticFeedback.mediumImpact();
     await _safeStop(); // तपासत असताना कॅमेरा थांबवतो
+    if (!mounted) return;
 
-    final code = _parse(raw, manual: manual);
-    if (code == null) {
-      _showMessage('This is not a Little Steps lesson QR code.');
+    // 1) web link -> थेट browser
+    final link = _webLink(raw);
+    if (link != null) {
+      await _openInBrowser(link);
       await _resume(wait: const Duration(milliseconds: 1500));
       return;
     }
 
+    // 2) धड्याचा कोड नसेल -> मजकूर दाखवा
+    final code = _parse(raw, manual: manual);
+    if (code == null) {
+      await _showText(raw.trim());
+      await _resume();
+      return;
+    }
+
+    // 3) धड्याचा कोड
     final (lesson, problem) = await _find(code);
     if (!mounted) return;
     if (lesson == null) {
@@ -222,8 +304,13 @@ class _ParentScanScreenState extends State<ParentScanScreen>
   Future<void> _resume({Duration wait = Duration.zero}) async {
     if (wait > Duration.zero) await Future<void>.delayed(wait);
     if (!mounted) return;
-    await _safeStart();
+    // browser उघडलेला असेल तर कॅमेरा आत्ता सुरू करत नाही; परत आल्यावर होतो.
+    final life = WidgetsBinding.instance.lifecycleState;
+    if (life == null || life == AppLifecycleState.resumed) {
+      await _safeStart();
+    }
     if (!mounted) return;
+    _lastAt = DateTime.now();
     setState(() {
       _busy = false;
       _torchOn = false;
@@ -305,7 +392,7 @@ class _ParentScanScreenState extends State<ParentScanScreen>
                 ),
                 SizedBox(height: 2),
                 Text(
-                  'Scan the QR code printed in the book',
+                  'Scan any QR code',
                   style: TextStyle(
                     fontSize: 11.5,
                     fontWeight: FontWeight.w600,
@@ -414,7 +501,7 @@ class _ParentScanScreenState extends State<ParentScanScreen>
           const SizedBox(height: 8),
           const Text(
             'Please allow camera permission in the phone Settings, '
-                'or type the code printed below the QR.',
+                'or type the link or code.',
             textAlign: TextAlign.center,
             style: TextStyle(
               fontSize: 13,
@@ -708,7 +795,7 @@ class _CodeDialogState extends State<_CodeDialog> {
       surfaceTintColor: Colors.transparent,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
       title: const Text(
-        'Type lesson code',
+        'Type link or code',
         style: TextStyle(fontWeight: FontWeight.w900, color: ParentColors.dark),
       ),
       content: TextField(
@@ -717,7 +804,7 @@ class _CodeDialogState extends State<_CodeDialog> {
         textInputAction: TextInputAction.done,
         onSubmitted: (v) => Navigator.pop(context, v),
         decoration: InputDecoration(
-          hintText: 'e.g. c4-eng-01',
+          hintText: 'e.g. www.example.com',
           filled: true,
           fillColor: ParentColors.tint,
           border: OutlineInputBorder(
