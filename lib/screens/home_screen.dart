@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../state/app_state.dart';
 import '../theme/app_colors.dart';
 import 'login_screen.dart';
+import 'qr_codes_screen.dart';
 import '../services/auth_service.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -387,6 +388,18 @@ class _HomeScreenState extends State<HomeScreen> {
                 light: const Color(0xFFFFEDF3),
                 count: s.unreadMessages,
                 onTap: () => _go(5),
+              ),
+              _tile(
+                width: width,
+                icon: Icons.qr_code_2_rounded,
+                label: 'QR Codes',
+                color: const Color(0xFF3D6FB6),
+                light: const Color(0xFFE6EEFA),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const QrCodesScreen(),
+                  ),
+                ),
               ),
             ];
 

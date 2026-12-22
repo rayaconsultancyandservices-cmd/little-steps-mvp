@@ -11,6 +11,7 @@ import 'admin_lessons.dart';
 import 'admin_parents.dart';
 import 'admin_practice.dart';
 import 'admin_progress.dart';
+import 'admin_qr_codes.dart';
 import 'admin_state.dart';
 import 'admin_students.dart';
 import 'admin_teachers.dart';
@@ -47,6 +48,7 @@ class _AdminShellState extends State<AdminShell> {
     _NavItem('Chapter Tests', Icons.quiz_rounded),
     _NavItem('Daily Practice', Icons.bolt_rounded),
     _NavItem('Homework & Reports', Icons.assignment_rounded),
+    _NavItem('QR Codes', Icons.qr_code_2_rounded),
   ];
 
   final _scaffoldKey = GlobalKey<ScaffoldState>();
@@ -85,6 +87,8 @@ class _AdminShellState extends State<AdminShell> {
         return const AdminPracticeScreen();
       case 12:
         return const AdminHomeworkScreen();
+      case 13:
+        return const AdminQrCodesScreen();
       default:
         return AdminDashboardScreen(onNavigate: _go);
     }

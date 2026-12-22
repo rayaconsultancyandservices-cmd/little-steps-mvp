@@ -11,6 +11,11 @@ class AppConfig {
   /// (Teacher साठी MainShell, Parent साठी ParentShell, Admin साठी AdminShell)
   static Widget Function() homeBuilder = () => const SizedBox.shrink();
 
+  /// Firebase Hosting चा public address. QR codes यातील q.html page उघडतात,
+  /// त्यामुळे custom domain लावल्यास इथे बदला.
+  static const String publicWebBaseUrl =
+      'https://little-steps-school-3df4c.web.app';
+
   static bool get isParent => role == AppRole.parent;
   static bool get isAdmin => role == AppRole.admin;
 
