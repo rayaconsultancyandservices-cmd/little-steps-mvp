@@ -121,6 +121,7 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
       duration: const Duration(milliseconds: 1500),
       animationBehavior: AnimationBehavior.preserve,
     )..forward();
+    ParentNotifStore.instance.load();
     _startPayWatch();
   }
 
@@ -189,7 +190,8 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: AppState.instance,
+      animation: Listenable.merge(
+          [AppState.instance, ParentNotifStore.instance]),
       builder: (context, _) {
         final s = AppState.instance;
         if (s.child.id.isNotEmpty && s.child.id != _payChildId) {
@@ -252,6 +254,7 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
     final now = DateTime.now();
     final ymd = AppState.dayKey(now);
     final out = <ParentNotifItem>[];
+    final key = s.child.id; // प्रत्येक मुलासाठी वेगळी key
 
     // Teacher चे न वाचलेले messages (आधी notifications मध्ये येत नव्हते).
     final unreadMsgs = s.unreadMessages;
@@ -264,6 +267,7 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
             ? 'You have 1 new message from the teacher.'
             : 'You have $unreadMsgs new messages from the teacher.',
         5,
+        id: '$key|msg|$lastId',
       ));
     }
     if (s.diaryFor(now) != null) {
@@ -271,6 +275,7 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
         Icons.menu_book_rounded,
         'Today’s class diary is published.',
         2,
+        id: '$key|diary|$ymd',
       ));
     }
     final photoCount = s.childPhotosOn(now).length;
@@ -279,6 +284,7 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
         Icons.photo_library_rounded,
         'New photos of ${s.child.firstName} were shared.',
         1,
+        id: '$key|photos|$ymd|$photoCount',
       ));
     }
     for (final c in s.visibleCirculars.where(s.isNewCircular).take(3)) {
@@ -286,6 +292,7 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
         Icons.campaign_rounded,
         'New circular: ${c.title}',
         3,
+        id: '$key|circular|${c.id}|${c.title}',
       ));
     }
     final due = s.nextDueFee;
@@ -297,6 +304,7 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
         Icons.currency_rupee_rounded,
         '${due.title} ${rupees(due.amount)}$date.',
         4,
+        id: '$key|fee|${due.id}|${due.amount}',
       ));
     }
     // नवीन: payment चा निकाल (गेल्या 30 दिवसांतले, जास्तीत जास्त 3).
@@ -310,6 +318,7 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
             : 'Your payment request of ${rupees(p.amount)}$what could not be verified.'
             '${p.note.isEmpty ? '' : ' School note: ${p.note}'}',
         4,
+        id: '$key|payment|${p.id}|${p.verified}',
       ));
     }
     return out;
@@ -498,7 +507,7 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
         ),
         _RoundButton(
           icon: Icons.notifications_none_rounded,
-          badge: notifs.length,
+          badge: ParentNotifStore.instance.unreadCount(notifs),
           onTap: () => _push(
             context,
             ParentNotificationScreen(
@@ -717,11 +726,12 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
   Widget _quickActions(BuildContext context, bool feeDue, bool msgUnread) {
     Widget item(IconData icon, String label, VoidCallback onTap,
         {bool dot = false}) {
-      return Expanded(
+      return SizedBox(
+        width: 76,
         child: _Tap(
           onTap: onTap,
           child: Container(
-            padding: const EdgeInsets.symmetric(vertical: 9),
+            padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 4),
             decoration: _cardDecoration(),
             child: Column(
               children: [
@@ -729,21 +739,21 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
                   clipBehavior: Clip.none,
                   children: [
                     Container(
-                      width: 34,
-                      height: 34,
+                      width: 40,
+                      height: 40,
                       decoration: BoxDecoration(
                         color: ParentColors.tint,
-                        borderRadius: BorderRadius.circular(11),
+                        borderRadius: BorderRadius.circular(12),
                       ),
-                      child: Icon(icon, color: ParentColors.primary, size: 18),
+                      child: Icon(icon, color: ParentColors.primary, size: 21),
                     ),
                     if (dot)
                       Positioned(
                         right: -2,
                         top: -2,
                         child: Container(
-                          width: 9,
-                          height: 9,
+                          width: 10,
+                          height: 10,
                           decoration: BoxDecoration(
                             color: ParentColors.danger,
                             shape: BoxShape.circle,
@@ -753,15 +763,18 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
                       ),
                   ],
                 ),
-                const SizedBox(height: 6),
-                Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w800,
-                    color: ParentColors.dark,
+                const SizedBox(height: 7),
+                // पूर्ण नाव दिसावं: जागा कमी पडली तर अक्षर थोडं लहान होतं.
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    style: const TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                      color: ParentColors.dark,
+                    ),
                   ),
                 ),
               ],
@@ -771,30 +784,36 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
       );
     }
 
-    return Row(
-      children: [
-        item(Icons.calendar_month_rounded, 'Calendar',
-                () => _push(context, const ParentCalendarScreen())),
-        const SizedBox(width: 8),
-        item(Icons.chat_bubble_rounded, 'Message',
-                () => _push(context, const ParentMessageScreen()),
-            dot: msgUnread),
-        const SizedBox(width: 8),
-        // बदल: तिसरा tab 'Profile' ऐवजी 'Attendance' (Profile bottom bar मध्ये आहेच).
-        item(Icons.how_to_reg_rounded, 'Attendance',
-                () => _push(context, const ParentAttendanceScreen())),
-        const SizedBox(width: 8),
-        item(Icons.currency_rupee_rounded, 'Fees', () => widget.onNavigate(4),
-            dot: feeDue),
-        // नवीन: रजेचा अर्ज
-        const SizedBox(width: 8),
-        item(Icons.event_busy_rounded, 'Leave',
-                () => _push(context, const ParentLeaveScreen())),
-        // नवीन: QR स्कॅन (Scan & Learn)
-        const SizedBox(width: 8),
-        item(Icons.qr_code_scanner_rounded, 'Scan',
-                () => _push(context, const ParentScanScreen())),
-      ],
+    // ६ tabs आता आडवे (horizontal) scroll होतात.
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      physics: const BouncingScrollPhysics(),
+      clipBehavior: Clip.none,
+      child: Row(
+        children: [
+          item(Icons.calendar_month_rounded, 'Calendar',
+                  () => _push(context, const ParentCalendarScreen())),
+          const SizedBox(width: 10),
+          item(Icons.chat_bubble_rounded, 'Message',
+                  () => _push(context, const ParentMessageScreen()),
+              dot: msgUnread),
+          const SizedBox(width: 10),
+          // बदल: तिसरा tab 'Profile' ऐवजी 'Attendance' (Profile bottom bar मध्ये आहेच).
+          item(Icons.how_to_reg_rounded, 'Attendance',
+                  () => _push(context, const ParentAttendanceScreen())),
+          const SizedBox(width: 10),
+          item(Icons.currency_rupee_rounded, 'Fees', () => widget.onNavigate(4),
+              dot: feeDue),
+          // नवीन: रजेचा अर्ज
+          const SizedBox(width: 10),
+          item(Icons.event_busy_rounded, 'Leave',
+                  () => _push(context, const ParentLeaveScreen())),
+          // नवीन: QR स्कॅन (Scan & Learn)
+          const SizedBox(width: 10),
+          item(Icons.qr_code_scanner_rounded, 'Scan',
+                  () => _push(context, const ParentScanScreen())),
+        ],
+      ),
     );
   }
 
@@ -1743,6 +1762,7 @@ class _RoundButton extends StatelessWidget {
                 ),
               ],
             ),
+
             child: Icon(icon, color: iconColor, size: 18),
           ),
           if (badge > 0)
