@@ -820,11 +820,179 @@ class _PhotosScreenState extends State<PhotosScreen> {
 
                 // SEND SECTION (appears after the caption)
                 _buildSendSection(),
+
+                const SizedBox(height: 22),
+
+                // SHARED HISTORY (data बदलला की आपोआप update)
+                ListenableBuilder(
+                  listenable: AppState.instance,
+                  builder: (context, _) => _historySection(),
+                ),
               ],
             ),
           ),
 
         ],
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------
+  // SHARED HISTORY
+  // ---------------------------------------------------------------
+  bool _showAllHistory = false;
+
+  // base64 फोटो एकदाच decode होतो, म्हणजे screen अडखळत नाही.
+  final Map<String, Uint8List> _historyCache = {};
+
+  Widget _historySection() {
+    final all = AppState.instance.photoBatches;
+    final list = _showAllHistory ? all : all.take(5).toList();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(
+          'Shared History',
+          style: TextStyle(
+            color: _dark,
+            fontSize: 14,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+        const SizedBox(height: 10),
+        if (all.isEmpty)
+          const Text(
+            'No photos shared yet.',
+            style: TextStyle(color: _muted, fontSize: 11),
+          ),
+        for (final batch in list) _historyCard(batch),
+        if (all.length > 5)
+          Center(
+            child: TextButton(
+              onPressed: () =>
+                  setState(() => _showAllHistory = !_showAllHistory),
+              child: Text(
+                _showAllHistory ? 'Show less' : 'Show all (${all.length})',
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _historyCard(PhotoBatch batch) {
+    final now = DateTime.now();
+    final date = AppState.sameDay(batch.sentAt, now)
+        ? 'Today'
+        : AppState.sameDay(batch.sentAt, now.subtract(const Duration(days: 1)))
+        ? 'Yesterday'
+        : AppState.dateLabel(batch.sentAt);
+    final names = <String>{for (final p in batch.photos) ...p.tags};
+    final sentTo = batch.wholeClass ? 'Whole class' : names.join(', ');
+    final count = batch.photos.length;
+
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFFE5ECE9)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '$date · $count ${count == 1 ? 'photo' : 'photos'}',
+            style: const TextStyle(
+              color: _dark,
+              fontSize: 12,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          if (sentTo.isNotEmpty) ...[
+            const SizedBox(height: 3),
+            Text(
+              'Sent to: $sentTo',
+              style: const TextStyle(color: _primary, fontSize: 10.5),
+            ),
+          ],
+          if (batch.caption.isNotEmpty) ...[
+            const SizedBox(height: 3),
+            Text(
+              batch.caption,
+              style: const TextStyle(color: _muted, fontSize: 10.5),
+            ),
+          ],
+          const SizedBox(height: 9),
+          SizedBox(
+            height: 74,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: count,
+              separatorBuilder: (_, __) => const SizedBox(width: 8),
+              itemBuilder: (context, i) {
+                final url = batch.photos[i].url;
+                return GestureDetector(
+                  onTap: () => _openPhoto(url),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: SizedBox(width: 74, child: _historyImage(url)),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _historyImage(String? url, {BoxFit fit = BoxFit.cover}) {
+    const broken = ColoredBox(
+      color: Color(0xFFEDF1EF),
+      child: Icon(Icons.image_not_supported_outlined, color: _muted),
+    );
+    if (url == null || url.isEmpty) return broken;
+    if (url.startsWith('data:')) {
+      try {
+        final bytes = _historyCache.putIfAbsent(
+          url,
+              () => base64Decode(url.substring(url.indexOf(',') + 1)),
+        );
+        return Image.memory(
+          bytes,
+          fit: fit,
+          gaplessPlayback: true,
+          errorBuilder: (_, __, ___) => broken,
+        );
+      } catch (_) {
+        return broken;
+      }
+    }
+    return Image.network(url, fit: fit, errorBuilder: (_, __, ___) => broken);
+  }
+
+  void _openPhoto(String? url) {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.black,
+        insetPadding: const EdgeInsets.all(12),
+        child: Stack(
+          alignment: Alignment.topRight,
+          children: [
+            InteractiveViewer(
+              child: _historyImage(url, fit: BoxFit.contain),
+            ),
+            IconButton(
+              onPressed: () => Navigator.pop(ctx),
+              icon: const Icon(Icons.close_rounded, color: Colors.white),
+            ),
+          ],
+        ),
       ),
     );
   }

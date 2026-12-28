@@ -1,4 +1,10 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:image/image.dart' as img;
 
 import '../state/app_state.dart';
 import '../widgets/class_syllabus.dart';
@@ -30,14 +36,22 @@ class _AdminStudentsScreenState extends State<AdminStudentsScreen> {
       adminSnack(context, 'Create a class first (Classes tab).', error: true);
       return;
     }
-    final result = await showDialog<(ChildInfo, String?)>(
+    final result = await showDialog<(ChildInfo, String?, String?)>(
       context: context,
       builder: (_) => _StudentForm(existing: existing, defaultClassId: _classFilter),
     );
     if (result == null) return;
     try {
-      final (student, syllabus) = result;
-      await s.saveStudent(student, isNew: existing == null);
+      final (student, syllabus, photo) = result;
+      final students = FirebaseFirestore.instance.collection('students');
+      if (existing == null && photo != null) {
+        await students.add({...student.toMap(), 'profilePhoto': photo});
+      } else {
+        await s.saveStudent(student, isNew: existing == null);
+        if (photo != null) {
+          await students.doc(student.id).update({'profilePhoto': photo});
+        }
+      }
       if (syllabus != null) {
         await saveClassSyllabus(student.classId, syllabus);
       }
@@ -113,8 +127,7 @@ class _AdminStudentsScreenState extends State<AdminStudentsScreen> {
               AdminCard(
                 child: AdminTable(
                   emptyText: s.students.isEmpty
-                      ? 'No students yet. Add students here or from the '
-                      'Teacher app.'
+                      ? 'No students yet. Add students here.'
                       : 'No student matches the filter.',
                   columns: const [
                     'Roll',
@@ -196,6 +209,39 @@ class _StudentFormState extends State<_StudentForm> {
   String? _blood;
   DateTime? _dob;
 
+  Uint8List? _photo; // नवीन निवडलेला profile photo
+  bool _hasPhoto = false; // आधीच save आहे का
+  bool _consent = false;
+
+  Future<void> _loadHasPhoto(String id) async {
+    final doc =
+    await FirebaseFirestore.instance.collection('students').doc(id).get();
+    if (!mounted) return;
+    setState(() => _hasPhoto =
+        (doc.data()?['profilePhoto'] ?? '').toString().isNotEmpty);
+  }
+
+  Future<void> _pickPhoto() async {
+    final picked = await FilePicker.platform
+        .pickFiles(type: FileType.image, withData: true);
+    final bytes = picked?.files.first.bytes;
+    if (bytes == null) return;
+    final decoded = img.decodeImage(bytes);
+    if (!mounted) return;
+    if (decoded == null) {
+      adminSnack(context, 'Use a JPG or PNG photo.', error: true);
+      return;
+    }
+    // Firestore document लहान ठेवण्यासाठी फोटो लहान करतो.
+    var photo = img.bakeOrientation(decoded);
+    if (photo.width > 640 || photo.height > 640) {
+      photo = photo.width >= photo.height
+          ? img.copyResize(photo, width: 640)
+          : img.copyResize(photo, height: 640);
+    }
+    setState(() => _photo = img.encodeJpg(photo, quality: 80));
+  }
+
   @override
   void initState() {
     super.initState();
@@ -225,6 +271,7 @@ class _StudentFormState extends State<_StudentForm> {
       _gender = (e.gender == 'Girl') ? 'Girl' : 'Boy';
       _blood = _bloodGroups.contains(e.bloodGroup) ? e.bloodGroup : null;
       _dob = e.dob;
+      _loadHasPhoto(e.id);
     }
   }
 
@@ -257,6 +304,11 @@ class _StudentFormState extends State<_StudentForm> {
     final cls = s.classes.firstWhere((c) => c.id == _classId);
     final phone = _phone.text.trim();
     final e = widget.existing;
+    if (_photo != null && !_consent) {
+      adminSnack(context, 'Tick the parent consent box to save the photo.',
+          error: true);
+      return;
+    }
 
     Navigator.pop(
       context,
@@ -276,7 +328,7 @@ class _StudentFormState extends State<_StudentForm> {
         contacts: phone.isEmpty
             ? const []
             : [ParentContact(_parent.text.trim(), 'Parent', phone)],
-      ), _syllabus),
+      ), _syllabus, _photo == null ? null : base64Encode(_photo!)),
     );
   }
 
@@ -299,6 +351,38 @@ class _StudentFormState extends State<_StudentForm> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 dialogField(_name, 'Student name', required: true),
+                Row(
+                  children: [
+                    CircleAvatar(
+                      radius: 28,
+                      backgroundImage:
+                      _photo == null ? null : MemoryImage(_photo!),
+                      child: _photo == null
+                          ? Icon(_hasPhoto
+                          ? Icons.check_rounded
+                          : Icons.person_rounded)
+                          : null,
+                    ),
+                    const SizedBox(width: 12),
+                    OutlinedButton.icon(
+                      onPressed: _pickPhoto,
+                      icon: const Icon(Icons.add_a_photo_outlined, size: 18),
+                      label: Text(_hasPhoto || _photo != null
+                          ? 'Change profile picture'
+                          : 'Add profile picture'),
+                    ),
+                  ],
+                ),
+                if (_photo != null)
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    value: _consent,
+                    onChanged: (v) => setState(() => _consent = v ?? false),
+                    title: const Text(
+                        'Parent has agreed to face attendance for this child'),
+                  ),
+                const SizedBox(height: 12),
                 Row(
                   children: [
                     Expanded(

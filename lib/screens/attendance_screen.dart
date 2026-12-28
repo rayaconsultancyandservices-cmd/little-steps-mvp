@@ -1,5 +1,16 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
+import 'package:image/image.dart' as img;
+import 'package:image_picker/image_picker.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:tflite_flutter/tflite_flutter.dart';
 
 import '../state/app_state.dart';
 import '../widgets/page_app_bar.dart';
@@ -133,6 +144,7 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
         student.status = status;
       }
       if (student.status != _kAbsent) student.reason = null;
+      student.aiConfidence = null;
       student.aiUnsure = false;
       student.notSeen = false;
     });
@@ -219,95 +231,256 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
   }
 
   // ---------------------------------------------------------------
-  // (वापरात नाही) जुना AI CAMERA DEMO – खऱ्या camera/AI integration नंतर इथे येईल
+  // AI ATTENDANCE SCAN
+  // बटण -> camera -> वर्गातले चेहरे विद्यार्थ्यांच्या profile photo शी जुळवतो.
+  // सगळं phone वरच होतं.
   // ---------------------------------------------------------------
+  static const String _modelAsset = 'assets/models/mobilefacenet.tflite';
+
+  // Model ला लागणारी pixel range: 0..255 -> (p - mean) / scale.
+  // mean 0, scale 255 = 0..1. metadata.json प्रमाणे तपासा.
+  static const double _pixelMean = 0;
+  static const double _pixelScale = 255;
+
+  static const double _sureScore = 0.62; // यापेक्षा जास्त = Present
+  static const double _unsureScore = 0.48; // मधला = Teacher ने तपासावं
+
+  /// studentId -> (profile photo, त्याचा signature). Photo बदलला तर पुन्हा काढतो.
+  final Map<String, (String, List<double>)> _profiles = {};
+
   Future<void> scanWithCamera() async {
-    if (isScanning) return;
+    if (isScanning || isSaving) return;
+    if (students.isEmpty) {
+      _snack('No students yet. Please contact the Admin.');
+      return;
+    }
 
     setState(() => isScanning = true);
+    FaceDetector? detector;
+    Interpreter? model;
+    XFile? shot;
+    try {
+      final photos = await _profilePhotos();
+      if (photos.isEmpty) {
+        _snack('No profile pictures yet. Ask the Admin to add them.');
+        return;
+      }
 
-    showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => const AlertDialog(
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.all(Radius.circular(20)),
+      shot = await ImagePicker().pickImage(
+        source: ImageSource.camera,
+        preferredCameraDevice: CameraDevice.rear,
+        maxWidth: 2400,
+        imageQuality: 92,
+      );
+      if (shot == null || !mounted) return;
+
+      detector = FaceDetector(
+        options: FaceDetectorOptions(
+          performanceMode: FaceDetectorMode.accurate,
+          minFaceSize: 0.05,
         ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            SizedBox(
-              height: 55,
-              width: 55,
-              child: CircularProgressIndicator(
-                color: primary,
-                strokeWidth: 4,
-              ),
-            ),
-            SizedBox(height: 18),
-            Text(
-              'Scanning Classroom...',
-              style: TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.w800,
-                color: dark,
-              ),
-            ),
-            SizedBox(height: 7),
-            Text(
-              'AI attendance demo is processing.',
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 11),
-            ),
-          ],
-        ),
-      ),
-    );
+      );
+      model = await Interpreter.fromAsset(_modelAsset);
 
-    await Future<void>.delayed(const Duration(seconds: 2));
-
-    if (!mounted) return;
-
-    Navigator.of(context).pop();
-
-    const unsure = {2, 9};
-    const notSeen = {4, 15};
-
-    setState(() {
-      isScanning = false;
-      aiScanned = true;
-
-      for (int i = 0; i < students.length; i++) {
-        final student = students[i];
-
-        student.touched = true;
-        student.aiUnsure = false;
-        student.notSeen = false;
-        student.reason = null;
-
-        if (unsure.contains(i)) {
-          student.status = null;
-          student.aiConfidence = 62;
-          student.aiUnsure = true;
-        } else if (notSeen.contains(i)) {
-          student.status = null;
-          student.aiConfidence = null;
-          student.notSeen = true;
-        } else {
-          student.status = _kPresent;
-          student.aiConfidence = 90 + (i * 3) % 10;
+      // Profile photos चे signatures
+      final known = <String, List<double>>{};
+      for (final entry in photos.entries) {
+        final cached = _profiles[entry.key];
+        if (cached != null && cached.$1 == entry.value) {
+          known[entry.key] = cached.$2;
+          continue;
+        }
+        final faces =
+        await _facesIn(base64Decode(entry.value), detector, model);
+        if (faces.length == 1) {
+          known[entry.key] = faces.first;
+          _profiles[entry.key] = (entry.value, faces.first);
         }
       }
-    });
+      if (known.isEmpty) {
+        _snack('No clear face in the profile pictures. Ask the Admin to '
+            'upload front-face photos.');
+        return;
+      }
+      // वेगवेगळी मुलं एकसारखी दिसत असतील तर model/pixel range चुकीची आहे.
+      final list = known.values.toList();
+      for (var i = 0; i < list.length; i++) {
+        for (var j = i + 1; j < list.length; j++) {
+          if (_similarity(list[i], list[j]) > 0.9) {
+            _snack('Cannot tell students apart. Check the AI model settings '
+                'and profile pictures. Nothing was marked.');
+            return;
+          }
+        }
+      }
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          'Demo scan completed. $present students marked present. Please verify.',
-        ),
-        behavior: SnackBarBehavior.floating,
-      ),
-    );
+      final seen = await _facesIn(await shot.readAsBytes(), detector, model);
+      if (!mounted) return;
+      if (seen.isEmpty) {
+        _snack('No face found. Take a clearer, closer photo.');
+        return;
+      }
+
+      // सर्व चेहरा-विद्यार्थी जोड्या, जास्त score आधी. एक चेहरा = एक मूल.
+      final pairs = <(double, int, _Student)>[];
+      for (var f = 0; f < seen.length; f++) {
+        for (final s in students) {
+          final sign = known[s.id];
+          if (sign == null) continue;
+          final score = _similarity(seen[f], sign);
+          if (score >= _unsureScore) pairs.add((score, f, s));
+        }
+      }
+      pairs.sort((a, b) => b.$1.compareTo(a.$1));
+
+      final usedFaces = <int>{};
+      final matched = <String, double>{};
+      for (final (score, f, s) in pairs) {
+        if (usedFaces.contains(f) || matched.containsKey(s.id)) continue;
+        usedFaces.add(f);
+        matched[s.id] = score;
+      }
+
+      var marked = 0;
+      setState(() {
+        aiScanned = true;
+        for (final s in students) {
+          // Teacher ने किंवा आधीच्या scan ने mark केलेलं बदलत नाही.
+          if (s.status != null) continue;
+          final score = matched[s.id];
+          s.aiUnsure = false;
+          s.notSeen = false;
+          if (score == null) {
+            s.notSeen = true;
+          } else if (score >= _sureScore) {
+            s.status = _kPresent;
+            s.touched = true;
+            s.aiConfidence = (score * 100).round().clamp(0, 100).toInt();
+            marked++;
+          } else {
+            s.aiUnsure = true;
+          }
+        }
+      });
+      final noPhoto = students.length - known.length;
+      _snack('$marked marked present.'
+          '${noPhoto > 0 ? ' $noPhoto without a usable profile picture.' : ''}'
+          ' Please verify before saving.');
+    } catch (e) {
+      if (mounted) _snack('Scan failed: $e');
+    } finally {
+      await detector?.close();
+      model?.close();
+      if (shot != null) {
+        try {
+          await File(shot.path).delete();
+        } catch (_) {}
+      }
+      if (mounted) setState(() => isScanning = false);
+    }
+  }
+
+  /// Admin ने student record मध्ये ठेवलेले profile photos (base64).
+  Future<Map<String, String>> _profilePhotos() async {
+    final snap = await FirebaseFirestore.instance
+        .collection('students')
+        .where('classId', isEqualTo: AppState.instance.classId)
+        .get();
+    return {
+      for (final d in snap.docs)
+        if ((d.data()['profilePhoto'] ?? '').toString().isNotEmpty)
+          d.id: d.data()['profilePhoto'].toString(),
+    };
+  }
+
+  /// फोटोतल्या प्रत्येक चेहऱ्याचा signature.
+  Future<List<List<double>>> _facesIn(
+      Uint8List bytes,
+      FaceDetector detector,
+      Interpreter model,
+      ) async {
+    final decoded = img.decodeImage(bytes);
+    if (decoded == null) return [];
+    final photo = img.bakeOrientation(decoded);
+
+    final dir = await getTemporaryDirectory();
+    final temp = File('${dir.path}/attendance_scan.jpg');
+    await temp.writeAsBytes(img.encodeJpg(photo));
+    try {
+      final found =
+      await detector.processImage(InputImage.fromFilePath(temp.path));
+      final result = <List<double>>[];
+      for (final face in found) {
+        final box = face.boundingBox;
+        final x = box.left.round().clamp(0, photo.width - 1).toInt();
+        final y = box.top.round().clamp(0, photo.height - 1).toInt();
+        final w = box.width.round().clamp(1, photo.width - x).toInt();
+        final h = box.height.round().clamp(1, photo.height - y).toInt();
+        final crop = img.copyCrop(photo, x: x, y: y, width: w, height: h);
+        result.add(_signature(model, crop));
+      }
+      return result;
+    } finally {
+      try {
+        await temp.delete();
+      } catch (_) {}
+    }
+  }
+
+  List<double> _signature(Interpreter model, img.Image face) {
+    final inputs = <Object>[];
+    // काही models ना दोन inputs असतात; दोन्हीला तोच चेहरा देतो.
+    for (final tensor in model.getInputTensors()) {
+      final shape = tensor.shape;
+      final channelsFirst = shape[1] == 3; // [1,3,112,112] की [1,112,112,3]
+      final height = channelsFirst ? shape[2] : shape[1];
+      final width = channelsFirst ? shape[3] : shape[2];
+      final small = img.copyResize(face, width: width, height: height);
+
+      double value(int x, int y, int c) {
+        final p = small.getPixel(x, y);
+        final raw = c == 0 ? p.r : (c == 1 ? p.g : p.b);
+        return (raw - _pixelMean) / _pixelScale;
+      }
+
+      final Object one = channelsFirst
+          ? List.generate(
+        3,
+            (c) => List.generate(height,
+                (y) => List.generate(width, (x) => value(x, y, c))),
+      )
+          : List.generate(
+        height,
+            (y) => List.generate(width,
+                (x) => List.generate(3, (c) => value(x, y, c))),
+      );
+      inputs.add([one]);
+    }
+
+    final outputs = <int, Object>{};
+    final tensors = model.getOutputTensors();
+    for (var i = 0; i < tensors.length; i++) {
+      final shape = tensors[i].shape;
+      if (shape.length != 2 || shape[1] < 64) {
+        throw 'This model does not give a face signature (output $shape).';
+      }
+      outputs[i] = List.generate(
+          shape[0], (_) => List<double>.filled(shape[1], 0));
+    }
+    model.runForMultipleInputs(inputs, outputs);
+
+    final v = (outputs[0] as List<List<double>>).first;
+    final length = math.sqrt(v.fold<double>(0, (sum, n) => sum + n * n));
+    return [for (final n in v) length == 0 ? 0.0 : n / length];
+  }
+
+  double _similarity(List<double> a, List<double> b) {
+    if (a.length != b.length) return 0;
+    var sum = 0.0;
+    for (var i = 0; i < a.length; i++) {
+      sum += a[i] * b[i];
+    }
+    return sum;
   }
 
   // ---------------------------------------------------------------
@@ -317,7 +490,7 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
     if (isSaving) return;
 
     if (students.isEmpty) {
-      _snack('Add students first (tap the + icon at the top).');
+      _snack('No students yet. Please contact the Admin.');
       return;
     }
 
@@ -457,13 +630,6 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
         subtitle:
         '${AppState.instance.className} · ${AppState.dateLabel(DateTime.now())}',
         onBack: widget.onBack,
-        actions: [
-          IconButton(
-            tooltip: 'Add student',
-            onPressed: _openAddStudent,
-            icon: const Icon(Icons.person_add_alt_1_rounded, color: primary),
-          ),
-        ],
       ),
       body: Column(
         children: [
@@ -471,43 +637,10 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
             child: ListView(
               padding: const EdgeInsets.fromLTRB(16, 10, 16, 16),
               children: [
-                // SMALL SUMMARY CARDS
-                Row(
-                  children: [
-                    Expanded(
-                      child: _summaryCard(
-                        'Present',
-                        present,
-                        green,
-                        const Color(0xFFE5F5ED),
-                        Icons.check_circle_rounded,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: _summaryCard(
-                        'Absent',
-                        absent,
-                        red,
-                        const Color(0xFFFFEFED),
-                        Icons.cancel_rounded,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: _summaryCard(
-                        'Pending',
-                        notMarked,
-                        orange,
-                        const Color(0xFFFFF4E4),
-                        Icons.hourglass_bottom_rounded,
-                      ),
-                    ),
-                  ],
-                ),
+                // AI SCAN
+                _buildScanCard(),
 
-                // खोटा 'AI Classroom Scan' काढला (तो random मुलं present दाखवत होता).
-                const SizedBox(height: 18),
+                const SizedBox(height: 6),
 
                 // SEARCH
                 _buildSearch(),
@@ -570,7 +703,7 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
                             children: [
                               Icon(
                                 total == 0
-                                    ? Icons.group_add_rounded
+                                    ? Icons.groups_rounded
                                     : Icons.search_off_rounded,
                                 color: const Color(0xFFADB8B4),
                                 size: 35,
@@ -588,7 +721,7 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
                               const SizedBox(height: 4),
                               Text(
                                 total == 0
-                                    ? 'Tap the + icon at the top to add your first student.'
+                                    ? 'Students are added by the school Admin.'
                                     : 'Try another name or filter.',
                                 textAlign: TextAlign.center,
                                 style:
@@ -731,133 +864,39 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
     );
   }
 
-  // Small horizontal summary card
-  Widget _summaryCard(
-      String title,
-      int count,
-      Color color,
-      Color background,
-      IconData icon,
-      ) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-      decoration: BoxDecoration(
-        color: background,
-        borderRadius: BorderRadius.circular(14),
-      ),
-      child: Row(
-        children: [
-          Container(
-            height: 28,
-            width: 28,
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.75),
-              shape: BoxShape.circle,
-            ),
-            child: Icon(icon, color: color, size: 16),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 200),
-                  child: Text(
-                    '$count',
-                    key: ValueKey(count),
-                    style: TextStyle(
-                      color: color,
-                      fontSize: 17,
-                      height: 1.1,
-                      fontWeight: FontWeight.w900,
-                    ),
-                  ),
-                ),
-                Text(
-                  title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 9,
-                    color: muted,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  // Compact AI scan strip
+  // AI scan button
   Widget _buildScanCard() {
-    return Material(
-      borderRadius: BorderRadius.circular(16),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: scanWithCamera,
-        child: Ink(
-          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
-          decoration: const BoxDecoration(
-            gradient: LinearGradient(
-              colors: [Color(0xFF104F58), Color(0xFF168C80)],
-              begin: Alignment.centerLeft,
-              end: Alignment.centerRight,
+    return Column(
+      children: [
+        SizedBox(
+          width: double.infinity,
+          height: 48,
+          child: ElevatedButton.icon(
+            onPressed: isScanning ? null : scanWithCamera,
+            icon: isScanning
+                ? const SizedBox(
+              height: 16,
+              width: 16,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+                : const Icon(Icons.center_focus_strong_rounded, size: 19),
+            label: Text(
+              isScanning
+                  ? 'Please wait...'
+                  : (aiScanned ? 'Scan Again' : 'AI Attendance Scan'),
+              style: const TextStyle(fontWeight: FontWeight.w700),
             ),
-          ),
-          child: Row(
-            children: [
-              Container(
-                height: 36,
-                width: 36,
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.2),
-                  borderRadius: BorderRadius.circular(11),
-                ),
-                child: const Icon(
-                  Icons.center_focus_strong_rounded,
-                  color: Colors.white,
-                  size: 20,
-                ),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: primary,
+              foregroundColor: Colors.white,
+              elevation: 0,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
               ),
-              const SizedBox(width: 11),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      aiScanned ? 'Scan Again' : 'AI Classroom Scan',
-                      style: const TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w800,
-                        color: Colors.white,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      aiScanned
-                          ? 'Review AI results before saving'
-                          : 'Auto-mark students using the camera',
-                      style: TextStyle(
-                        fontSize: 10,
-                        color: Colors.white.withValues(alpha: 0.85),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const Icon(
-                Icons.arrow_forward_ios_rounded,
-                color: Colors.white,
-                size: 14,
-              ),
-            ],
+            ),
           ),
         ),
-      ),
+      ],
     );
   }
 
@@ -977,98 +1016,95 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
 
     if (student.status == null) avatarText = primary;
 
-    return GestureDetector(
-      onLongPress: () => _confirmRemove(student),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
-        color: isAbsent
-            ? const Color(0xFFFFFAF9)
-            : isLate
-            ? const Color(0xFFFFFCF6)
-            : Colors.white,
-        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
-        child: Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(2),
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                border: Border.all(
-                  color: student.status == null
-                      ? Colors.transparent
-                      : ring.withValues(alpha: 0.7),
-                  width: 2,
-                ),
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 200),
+      color: isAbsent
+          ? const Color(0xFFFFFAF9)
+          : isLate
+          ? const Color(0xFFFFFCF6)
+          : Colors.white,
+      padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
+      child: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.all(2),
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              border: Border.all(
+                color: student.status == null
+                    ? Colors.transparent
+                    : ring.withValues(alpha: 0.7),
+                width: 2,
               ),
-              child: CircleAvatar(
-                radius: 19,
-                backgroundColor: student.status == null
-                    ? const Color(0xFFE4F3EF)
-                    : ring.withValues(alpha: 0.13),
-                child: Text(
-                  initials(student.name),
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w800,
-                    color: student.status == null ? avatarText : ring,
-                  ),
+            ),
+            child: CircleAvatar(
+              radius: 19,
+              backgroundColor: student.status == null
+                  ? const Color(0xFFE4F3EF)
+                  : ring.withValues(alpha: 0.13),
+              child: Text(
+                initials(student.name),
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w800,
+                  color: student.status == null ? avatarText : ring,
                 ),
               ),
             ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    student.name,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  student.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: dark,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: isAbsent ? () => _pickReason(student) : null,
+                  child: Text(
+                    subtitle,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 12,
-                      color: dark,
-                      fontWeight: FontWeight.w800,
+                    style: TextStyle(
+                      fontSize: 9.5,
+                      color: subtitleColor,
+                      fontWeight: FontWeight.w700,
+                      decoration: isAbsent && student.reason == null
+                          ? TextDecoration.underline
+                          : null,
+                      decorationColor: subtitleColor,
                     ),
                   ),
-                  const SizedBox(height: 4),
-                  GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: isAbsent ? () => _pickReason(student) : null,
-                    child: Text(
-                      subtitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 9.5,
-                        color: subtitleColor,
-                        fontWeight: FontWeight.w700,
-                        decoration: isAbsent && student.reason == null
-                            ? TextDecoration.underline
-                            : null,
-                        decorationColor: subtitleColor,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
+                ),
+              ],
             ),
-            const SizedBox(width: 6),
-            _statusButton('P', isPresent, green,
-                    () => markStudent(student, _kPresent)),
-            const SizedBox(width: 6),
-            _statusButton(
-                'A', isAbsent, red, () => markStudent(student, _kAbsent)),
-            const SizedBox(width: 6),
-            _statusButton(
-                'L', isLate, orange, () => markStudent(student, _kLate)),
-          ],
-        ),
+          ),
+          const SizedBox(width: 6),
+          _statusButton('P', isPresent, green,
+                  () => markStudent(student, _kPresent)),
+          const SizedBox(width: 6),
+          _statusButton(
+              'A', isAbsent, red, () => markStudent(student, _kAbsent)),
+          const SizedBox(width: 6),
+          _statusButton(
+              'L', isLate, orange, () => markStudent(student, _kLate)),
+        ],
       ),
     );
   }
 
   // ---------------------------------------------------------------
-  // ADD / REMOVE STUDENT  (नवीन: Teacher स्वतः मुलं जोडतो)
+  // MESSAGES
   // ---------------------------------------------------------------
   void _snack(String text) {
     ScaffoldMessenger.of(context)
@@ -1076,68 +1112,6 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
       ..showSnackBar(
         SnackBar(content: Text(text), behavior: SnackBarBehavior.floating),
       );
-  }
-
-  Future<void> _openAddStudent() async {
-    final child = await showModalBottomSheet<ChildInfo>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.white,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (_) => _AddStudentSheet(nextRoll: students.length + 1),
-    );
-    if (child == null || !mounted) return;
-
-    try {
-      await AppState.instance.addStudent(child);
-      if (!mounted) return;
-      _snack(
-        '${child.name} added. Parent can login with ${child.parentEmail.trim().toLowerCase()}',
-      );
-    } catch (e) {
-      if (!mounted) return;
-      _snack('Could not add student: $e');
-    }
-  }
-
-  Future<void> _confirmRemove(_Student student) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: const Text(
-          'Remove student?',
-          style: TextStyle(fontWeight: FontWeight.w800),
-        ),
-        content: Text(
-          '${student.name} will be removed from the class. '
-              'The parent will no longer be able to see this child.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: red,
-              foregroundColor: Colors.white,
-            ),
-            child: const Text('Remove'),
-          ),
-        ],
-      ),
-    );
-    if (ok != true || !mounted) return;
-    try {
-      await AppState.instance.deleteStudent(student.id);
-    } catch (e) {
-      if (!mounted) return;
-      _snack('Could not remove student: $e');
-    }
   }
 
   Widget _statusButton(
@@ -1230,291 +1204,6 @@ class _LegendDot extends StatelessWidget {
           ),
         ),
       ],
-    );
-  }
-}
-
-// =====================================================================
-// ADD STUDENT SHEET
-// =====================================================================
-class _AddStudentSheet extends StatefulWidget {
-  const _AddStudentSheet({required this.nextRoll});
-
-  final int nextRoll;
-
-  @override
-  State<_AddStudentSheet> createState() => _AddStudentSheetState();
-}
-
-class _AddStudentSheetState extends State<_AddStudentSheet> {
-  static const Color dark = Color(0xFF183B45);
-  static const Color primary = Color(0xFF168C80);
-  static const Color muted = Color(0xFF84918D);
-
-  final _formKey = GlobalKey<FormState>();
-  final _name = TextEditingController();
-  final _roll = TextEditingController();
-  final _parent = TextEditingController();
-  final _email = TextEditingController();
-  final _phone = TextEditingController();
-  final _allergy = TextEditingController();
-
-  DateTime? _dob;
-  String _gender = 'Boy';
-  String? _blood;
-
-  static const _bloodGroups = [
-    'A+', 'A-', 'B+', 'B-', 'O+', 'O-', 'AB+', 'AB-',
-  ];
-
-  @override
-  void initState() {
-    super.initState();
-    _roll.text = '${widget.nextRoll}';
-  }
-
-  @override
-  void dispose() {
-    _name.dispose();
-    _roll.dispose();
-    _parent.dispose();
-    _email.dispose();
-    _phone.dispose();
-    _allergy.dispose();
-    super.dispose();
-  }
-
-  InputDecoration _dec(String label, {String? hint}) => InputDecoration(
-    labelText: label,
-    hintText: hint,
-    filled: true,
-    fillColor: const Color(0xFFF4F9F8),
-    isDense: true,
-    contentPadding:
-    const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-    border: OutlineInputBorder(
-      borderRadius: BorderRadius.circular(12),
-      borderSide: const BorderSide(color: Color(0xFFD4E5E1)),
-    ),
-    enabledBorder: OutlineInputBorder(
-      borderRadius: BorderRadius.circular(12),
-      borderSide: const BorderSide(color: Color(0xFFD4E5E1)),
-    ),
-    focusedBorder: OutlineInputBorder(
-      borderRadius: BorderRadius.circular(12),
-      borderSide: const BorderSide(color: primary, width: 1.4),
-    ),
-  );
-
-  Future<void> _pickDob() async {
-    final now = DateTime.now();
-    final d = await showDatePicker(
-      context: context,
-      initialDate: _dob ?? DateTime(now.year - 3, 1, 1),
-      firstDate: DateTime(now.year - 10),
-      lastDate: now,
-    );
-    if (d != null) setState(() => _dob = d);
-  }
-
-  void _submit() {
-    if (!_formKey.currentState!.validate()) return;
-    final phone = _phone.text.trim();
-    Navigator.pop(
-      context,
-      ChildInfo(
-        name: _name.text.trim(),
-        className: '', // AppState.addStudent() class चं नाव स्वतः भरतो
-        rollNo: int.tryParse(_roll.text.trim()) ?? widget.nextRoll,
-        dob: _dob ?? DateTime(DateTime.now().year - 3, 1, 1),
-        bloodGroup: _blood ?? '',
-        gender: _gender,
-        allergyNote: _allergy.text.trim(),
-        parentName: _parent.text.trim(),
-        parentEmail: _email.text.trim().toLowerCase(),
-        pickupNote: '',
-        contacts: phone.isEmpty
-            ? const []
-            : [ParentContact(_parent.text.trim(), 'Parent', phone)],
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final bottom = MediaQuery.of(context).viewInsets.bottom;
-
-    return Padding(
-      padding: EdgeInsets.fromLTRB(18, 14, 18, 14 + bottom),
-      child: SafeArea(
-        top: false,
-        child: SingleChildScrollView(
-          child: Form(
-            key: _formKey,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Center(
-                  child: Container(
-                    height: 4,
-                    width: 40,
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFDDE5E2),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                const Text(
-                  'Add student',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w800,
-                    color: dark,
-                  ),
-                ),
-                const SizedBox(height: 3),
-                const Text(
-                  'Parent can login with the email you enter here.',
-                  style: TextStyle(fontSize: 11, color: muted),
-                ),
-                const SizedBox(height: 14),
-                TextFormField(
-                  controller: _name,
-                  textCapitalization: TextCapitalization.words,
-                  decoration: _dec('Student name'),
-                  validator: (v) => (v == null || v.trim().length < 2)
-                      ? 'Enter student name'
-                      : null,
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextFormField(
-                        controller: _roll,
-                        keyboardType: TextInputType.number,
-                        inputFormatters: [
-                          FilteringTextInputFormatter.digitsOnly,
-                        ],
-                        decoration: _dec('Roll no'),
-                        validator: (v) =>
-                        (v == null || v.trim().isEmpty) ? 'Required' : null,
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      flex: 2,
-                      child: InkWell(
-                        onTap: _pickDob,
-                        borderRadius: BorderRadius.circular(12),
-                        child: InputDecorator(
-                          decoration: _dec('Date of birth'),
-                          child: Text(
-                            _dob == null
-                                ? 'Select'
-                                : '${_dob!.day} ${AppState.monthShort(_dob!.month)} ${_dob!.year}',
-                            style: TextStyle(
-                              fontSize: 14,
-                              color: _dob == null ? muted : dark,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    for (final g in const ['Boy', 'Girl']) ...[
-                      ChoiceChip(
-                        label: Text(g),
-                        selected: _gender == g,
-                        showCheckmark: false,
-                        selectedColor: primary,
-                        backgroundColor: const Color(0xFFE4F3EF),
-                        side: BorderSide.none,
-                        labelStyle: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                          color: _gender == g ? Colors.white : primary,
-                        ),
-                        onSelected: (_) => setState(() => _gender = g),
-                      ),
-                      const SizedBox(width: 8),
-                    ],
-                    const SizedBox(width: 4),
-                    Expanded(
-                      child: DropdownButtonFormField<String>(
-                        initialValue: _blood,
-                        decoration: _dec('Blood group'),
-                        items: [
-                          for (final b in _bloodGroups)
-                            DropdownMenuItem(value: b, child: Text(b)),
-                        ],
-                        onChanged: (v) => setState(() => _blood = v),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                TextFormField(
-                  controller: _parent,
-                  textCapitalization: TextCapitalization.words,
-                  decoration: _dec('Parent name'),
-                  validator: (v) => (v == null || v.trim().length < 2)
-                      ? 'Enter parent name'
-                      : null,
-                ),
-                const SizedBox(height: 10),
-                TextFormField(
-                  controller: _email,
-                  keyboardType: TextInputType.emailAddress,
-                  decoration: _dec('Parent email (used for login)'),
-                  validator: (v) {
-                    final t = (v ?? '').trim();
-                    final ok = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(t);
-                    return ok ? null : 'Enter a valid email';
-                  },
-                ),
-                const SizedBox(height: 10),
-                TextFormField(
-                  controller: _phone,
-                  keyboardType: TextInputType.phone,
-                  decoration: _dec('Parent phone (optional)'),
-                ),
-                const SizedBox(height: 10),
-                TextFormField(
-                  controller: _allergy,
-                  decoration: _dec('Allergy / medical note (optional)'),
-                ),
-                const SizedBox(height: 16),
-                SizedBox(
-                  width: double.infinity,
-                  height: 46,
-                  child: ElevatedButton(
-                    onPressed: _submit,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: primary,
-                      foregroundColor: Colors.white,
-                      elevation: 0,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                    ),
-                    child: const Text(
-                      'Add student',
-                      style: TextStyle(fontWeight: FontWeight.w700),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
     );
   }
 }
