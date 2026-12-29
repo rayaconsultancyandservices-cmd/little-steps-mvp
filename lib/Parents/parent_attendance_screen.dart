@@ -149,8 +149,11 @@ class _State extends State<ParentAttendanceScreen> {
     Widget cell(int n) {
       final date = DateTime(month.year, month.month, n);
       final k = AppState.dayKey(date);
-      final leave = approved.any((l) => l.covers(date));
-      final fill = holidays.contains(k)
+      // Tab निवडला असेल (Present / Late / Absent) तर calendar वर फक्त तेच दिवस रंगतात.
+      final leave = filter.isEmpty && approved.any((l) => l.covers(date));
+      final fill = filter.isNotEmpty
+          ? (all[k] == filter ? colors[filter] : null)
+          : holidays.contains(k)
           ? violet
           : leave
           ? const Color(0xFFDCEEFC)
@@ -273,24 +276,29 @@ class _State extends State<ParentAttendanceScreen> {
       const Padding(
           padding: EdgeInsets.only(top: 16, bottom: 8),
           child: Text('Daily record', style: TextStyle(fontWeight: FontWeight.w900))),
-      Wrap(spacing: 8, children: [
+      // चारही tabs एका ओळीत.
+      Row(children: [
         for (final f in ['', 'P', 'L', 'A'])
-          ChoiceChip(
-            label: Text(f.isEmpty ? 'All · ${days.length}' : '${names[f]} · ${count(f)}'),
-            selected: filter == f,
-            onSelected: (_) => setState(() => filter = f),
+          Expanded(
+            child: Padding(
+              padding: EdgeInsets.only(right: f == 'A' ? 0 : 6),
+              child: ChoiceChip(
+                showCheckmark: false,
+                padding: const EdgeInsets.symmetric(horizontal: 2),
+                labelPadding: EdgeInsets.zero,
+                label: SizedBox(
+                  width: double.infinity,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(f.isEmpty ? 'All · ${days.length}' : '${names[f]} · ${count(f)}'),
+                  ),
+                ),
+                selected: filter == f,
+                onSelected: (_) => setState(() => filter = f),
+              ),
+            ),
           ),
       ]),
-      for (final d in days.where((d) => filter.isEmpty || all[d] == filter))
-        Container(
-          margin: const EdgeInsets.only(top: 8),
-          decoration: box(),
-          child: ListTile(
-            title: Text(AppState.dateLabel(DateTime.parse(d))),
-            trailing: Text(names[all[d]] ?? '',
-                style: TextStyle(color: colors[all[d]], fontWeight: FontWeight.w800)),
-          ),
-        ),
       const SizedBox(height: 12),
       Container(
         decoration: box(ParentColors.tint),

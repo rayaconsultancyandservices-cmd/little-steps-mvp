@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../state/app_state.dart';
 import 'syllabus_screen.dart';
+import 'leave_requests_screen.dart';
 import '../theme/app_colors.dart';
 import 'login_screen.dart';
 import '../services/auth_service.dart';
@@ -29,6 +30,10 @@ class _HomeScreenState extends State<HomeScreen> {
   ];
 
   void _go(int index) => widget.onNavigate(index);
+
+  // Pending leave requests (Quick Access वरच्या badge साठी).
+  late final _pendingLeaves =
+  teacherLeavesRef().where('status', isEqualTo: 'pending').snapshots();
 
   String _greeting() {
     final hour = DateTime.now().hour;
@@ -385,6 +390,21 @@ class _HomeScreenState extends State<HomeScreen> {
                 light: const Color(0xFFFFEDF3),
                 count: s.unreadMessages,
                 onTap: () => _go(5),
+              ),
+              StreamBuilder(
+                stream: _pendingLeaves,
+                builder: (context, snap) => _tile(
+                  width: width,
+                  icon: Icons.event_busy_rounded,
+                  label: 'Leaves',
+                  color: const Color(0xFFD18B37),
+                  light: const Color(0xFFFFF3E3),
+                  count: snap.data?.docs.length ?? 0,
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute(
+                        builder: (_) => const LeaveRequestsScreen()),
+                  ),
+                ),
               ),
               _tile(
                 width: width,
@@ -1073,6 +1093,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     fontSize: 10,
                   ),
                 ),
+
                 const SizedBox(width: 3),
                 const Icon(Icons.arrow_forward_rounded,
                     size: 13, color: primary),

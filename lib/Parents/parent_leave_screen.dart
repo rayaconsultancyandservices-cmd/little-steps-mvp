@@ -27,22 +27,22 @@ DateTime? _leaveDate(dynamic value) {
 
 class Leave {
   Leave(Map<String, dynamic> d)
-    : from =
-          _leaveDate(d['from']) ??
+      : from =
+      _leaveDate(d['from']) ??
           _leaveDate(d['date']) ??
           _leaveDate(d['createdAt']) ??
           DateTime.now(),
-      to =
-          _leaveDate(d['to']) ??
-          _leaveDate(d['endDate']) ??
-          _leaveDate(d['from']) ??
-          _leaveDate(d['date']) ??
-          _leaveDate(d['createdAt']) ??
-          DateTime.now(),
-      applied = _leaveDate(d['createdAt']) ?? DateTime.now(),
-      type = '${d['type'] ?? ''}',
-      reason = '${d['reason'] ?? ''}',
-      status = '${d['status'] ?? 'pending'}';
+        to =
+            _leaveDate(d['to']) ??
+                _leaveDate(d['endDate']) ??
+                _leaveDate(d['from']) ??
+                _leaveDate(d['date']) ??
+                _leaveDate(d['createdAt']) ??
+                DateTime.now(),
+        applied = _leaveDate(d['createdAt']) ?? DateTime.now(),
+        type = '${d['type'] ?? ''}',
+        reason = '${d['reason'] ?? ''}',
+        status = '${d['status'] ?? 'pending'}';
 
   final DateTime from, to, applied;
   final String type, reason, status;
@@ -126,21 +126,6 @@ Widget _statusPill(String status, Color color) => Container(
   ),
 );
 
-IconData _reasonIcon(String reason) {
-  switch (reason) {
-    case 'Fever / not well':
-      return Icons.thermostat_rounded;
-    case 'Doctor visit':
-      return Icons.medical_services_rounded;
-    case 'Family function':
-      return Icons.celebration_rounded;
-    case 'Out of station':
-      return Icons.flight_takeoff_rounded;
-    default:
-      return Icons.edit_note_rounded;
-  }
-}
-
 Widget _dateBox(String label, DateTime date, VoidCallback onTap) => InkWell(
   onTap: onTap,
   borderRadius: BorderRadius.circular(14),
@@ -198,7 +183,6 @@ class _State extends State<ParentLeaveScreen> {
   late final stream = leaveStream(app.child.id);
   final note = TextEditingController();
   late DateTime from = today, to = today;
-  String type = '';
   String filter = '';
   bool sending = false;
 
@@ -235,7 +219,7 @@ class _State extends State<ParentLeaveScreen> {
   }
 
   Future<void> send() async {
-    if (type.isEmpty) return message('Please select a reason type.');
+    if (note.text.trim().isEmpty) return message('Please write the reason.');
     setState(() => sending = true);
     try {
       await leavesRef().add({
@@ -244,14 +228,12 @@ class _State extends State<ParentLeaveScreen> {
         'classId': app.child.classId,
         'from': Timestamp.fromDate(from),
         'to': Timestamp.fromDate(to),
-        'type': type,
         'reason': note.text.trim(),
         'status': 'pending',
         'createdAt': Timestamp.now(),
       });
       if (!mounted) return;
       note.clear();
-      setState(() => type = '');
       message('Leave application sent.');
     } catch (e) {
       if (mounted) message('Could not send: $e');
@@ -329,150 +311,127 @@ class _State extends State<ParentLeaveScreen> {
           ],
         ),
       ),
-      heading('Reason type'),
-      Wrap(
-        spacing: 8,
-        children: [
-          for (final t in [
-            'Fever / not well',
-            'Doctor visit',
-            'Family function',
-            'Out of station',
-            'Other',
-          ])
-            ChoiceChip(
-              avatar: Icon(
-                _reasonIcon(t),
-                size: 16,
-                color: type == t ? Colors.white : ParentColors.primary,
-              ),
-              label: Text(t),
-              selected: type == t,
-              showCheckmark: false,
-              selectedColor: ParentColors.dark,
-              backgroundColor: ParentColors.tint,
-              labelStyle: TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w700,
-                color: type == t ? Colors.white : ParentColors.dark,
-              ),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(24),
-                side: BorderSide(
-                  color: type == t ? ParentColors.dark : ParentColors.border,
+      const SizedBox(height: 14),
+      // Dates, Reason आणि Send एका पांढऱ्या card मध्ये.
+      Container(
+        decoration: box(),
+        padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            heading('Dates'),
+            Row(
+              children: [
+                Expanded(child: _dateBox('From', from, () => pick(true))),
+                const SizedBox(width: 9),
+                Expanded(child: _dateBox('To', to, () => pick(false))),
+              ],
+            ),
+            heading('Reason'),
+            TextField(
+              controller: note,
+              maxLength: 300,
+              maxLines: 3,
+              style: const TextStyle(fontSize: 12, color: ParentColors.dark),
+              decoration: InputDecoration(
+                hintText: 'Write a short note for the teacher',
+                hintStyle: const TextStyle(fontSize: 12, color: ParentColors.muted),
+                filled: true,
+                fillColor: ParentColors.pageBg,
+                contentPadding: const EdgeInsets.all(15),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  borderSide: const BorderSide(color: ParentColors.border),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  borderSide: const BorderSide(
+                    color: ParentColors.primary,
+                    width: 1.5,
+                  ),
                 ),
               ),
-              onSelected: (_) => setState(() => type = t),
             ),
-        ],
-      ),
-      heading('Dates'),
-      Wrap(
-        spacing: 8,
-        children: [
-          for (final e in const {
-            'Today': [0, 0],
-            'Tomorrow': [1, 1],
-            'Next 2 days': [0, 1],
-            'Next 3 days': [0, 2],
-          }.entries)
-            ActionChip(
-              label: Text(e.key),
-              onPressed: () => setState(() {
-                from = DateTime(
-                  today.year,
-                  today.month,
-                  today.day + e.value[0],
-                );
-                to = DateTime(today.year, today.month, today.day + e.value[1]);
-              }),
-            ),
-        ],
-      ),
-      Row(
-        children: [
-          Expanded(child: _dateBox('From', from, () => pick(true))),
-          const SizedBox(width: 9),
-          Expanded(child: _dateBox('To', to, () => pick(false))),
-        ],
-      ),
-      heading('Reason'),
-      TextField(
-        controller: note,
-        maxLength: 300,
-        maxLines: 3,
-        style: const TextStyle(fontSize: 12, color: ParentColors.dark),
-        decoration: InputDecoration(
-          hintText: 'Write a short note for the teacher',
-          hintStyle: const TextStyle(fontSize: 12, color: ParentColors.muted),
-          filled: true,
-          fillColor: ParentColors.pageBg,
-          contentPadding: const EdgeInsets.all(15),
-          enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
-            borderSide: const BorderSide(color: ParentColors.border),
-          ),
-          focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
-            borderSide: const BorderSide(
-              color: ParentColors.primary,
-              width: 1.5,
-            ),
-          ),
-        ),
-      ),
-      const SizedBox(height: 5),
-      SizedBox(
-        height: 50,
-        child: FilledButton.icon(
-          style: FilledButton.styleFrom(
-            backgroundColor: ParentColors.primary,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
-            ),
-          ),
-          onPressed: sending ? null : send,
-          icon: const Icon(Icons.send_rounded, size: 19),
-          label: Text(
-            sending ? 'Sending...' : 'Send to teacher',
-            style: const TextStyle(fontWeight: FontWeight.w900),
-          ),
-        ),
-      ),
-      heading('My applications'),
-      StreamBuilder(
-        stream: stream,
-        builder: (context, snap) {
-          if (snap.hasError)
-            return const Text('Could not load. Check Firestore rules.');
-          if (!snap.hasData)
-            return const Center(child: CircularProgressIndicator());
-          final all = leaveList(snap.data!);
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Wrap(
-                spacing: 8,
-                children: [
-                  for (final f in ['', 'pending', 'approved', 'declined'])
-                    ChoiceChip(
-                      label: Text(
-                        '${f.isEmpty ? 'All' : '${f[0].toUpperCase()}${f.substring(1)}'} · '
-                        '${all.where((l) => f.isEmpty || l.status == f).length}',
-                      ),
-                      selected: filter == f,
-                      onSelected: (_) => setState(() => filter = f),
-                    ),
-                ],
+            const SizedBox(height: 5),
+            SizedBox(
+              height: 50,
+              child: FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  backgroundColor: ParentColors.primary,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                ),
+                onPressed: sending ? null : send,
+                icon: const Icon(Icons.send_rounded, size: 19),
+                label: Text(
+                  sending ? 'Sending...' : 'Send to teacher',
+                  style: const TextStyle(fontWeight: FontWeight.w900),
+                ),
               ),
-              const SizedBox(height: 8),
-              for (final l in all.where(
-                (l) => filter.isEmpty || l.status == filter,
-              ))
-                leaveCard(l),
-            ],
-          );
-        },
+            ),
+          ],
+        ),
+      ),
+      const SizedBox(height: 14),
+      // Tabs आणि applications ची list सुद्धा पांढऱ्या card मध्ये.
+      Container(
+        decoration: box(),
+        padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            heading('My applications'),
+            StreamBuilder(
+              stream: stream,
+              builder: (context, snap) {
+                if (snap.hasError)
+                  return const Text('Could not load. Check Firestore rules.');
+                if (!snap.hasData)
+                  return const Center(child: CircularProgressIndicator());
+                final all = leaveList(snap.data!);
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    // चारही tabs एका ओळीत.
+                    Row(
+                      children: [
+                        for (final f in ['', 'pending', 'approved', 'declined'])
+                          Expanded(
+                            child: Padding(
+                              padding: EdgeInsets.only(right: f == 'declined' ? 0 : 5),
+                              child: ChoiceChip(
+                                showCheckmark: false,
+                                padding: const EdgeInsets.symmetric(horizontal: 2),
+                                labelPadding: EdgeInsets.zero,
+                                label: SizedBox(
+                                  width: double.infinity,
+                                  child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: Text(
+                                      '${f.isEmpty ? 'All' : '${f[0].toUpperCase()}${f.substring(1)}'} · '
+                                          '${all.where((l) => f.isEmpty || l.status == f).length}',
+                                    ),
+                                  ),
+                                ),
+                                selected: filter == f,
+                                onSelected: (_) => setState(() => filter = f),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    for (final l in all.where(
+                          (l) => filter.isEmpty || l.status == filter,
+                    ))
+                      leaveCard(l),
+                  ],
+                );
+              },
+            ),
+          ],
+        ),
       ),
     ],
   );

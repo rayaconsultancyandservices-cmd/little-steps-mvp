@@ -32,6 +32,7 @@ class CircularRecord {
     this.important = false,
     this.scheduledFor,
     this.needsAck = false,
+    this.sentByAdmin = false,
     this.readBy = const [],
     this.ackedBy = const [],
   });
@@ -48,6 +49,9 @@ class CircularRecord {
   final bool important;
   final DateTime? scheduledFor;
   final bool needsAck;
+
+  /// Admin panel मधून पाठवलेलं circular असेल तर true.
+  final bool sentByAdmin;
 
   /// ज्या students च्या parents नी वाचलं / acknowledge केलं (studentId list)
   final List<String> readBy;
@@ -78,6 +82,7 @@ class CircularRecord {
       important: (d['important'] ?? false) as bool,
       scheduledFor: _dt(d['scheduledFor']),
       needsAck: (d['needsAck'] ?? false) as bool,
+      sentByAdmin: d['sentByAdmin'] == true,
       readBy: List<String>.from(d['readBy'] ?? const []),
       ackedBy: List<String>.from(d['ackedBy'] ?? const []),
     );

@@ -580,7 +580,7 @@ class _ParentCircularsScreenState extends State<ParentCircularsScreen> {
               ),
               const SizedBox(height: 6),
               Text(
-                'From ${s.teacherName} · ${AppState.dateLabel(c.sentAt)}, '
+                'From ${c.sentByAdmin ? 'School Admin' : s.teacherName} · ${AppState.dateLabel(c.sentAt)}, '
                     '${AppState.timeLabel(c.sentAt)}',
                 style: const TextStyle(fontSize: 12, color: AppColors.muted),
               ),
