@@ -1,9 +1,12 @@
+import 'package:little_steps_mvp/screens/surprise_test_screen.dart';
 import 'package:flutter/material.dart';
 
 import '../state/app_state.dart';
 import 'syllabus_screen.dart';
+import 'teacher_learning_screen.dart';
 import 'my_students_screen.dart';
 import 'leave_requests_screen.dart';
+import 'notifications_screen.dart';
 import '../theme/app_colors.dart';
 import 'login_screen.dart';
 import 'qr_codes_screen.dart';
@@ -35,6 +38,10 @@ class _HomeScreenState extends State<HomeScreen> {
 
   // Pending leave requests (Quick Access वरच्या badge साठी).
   late final _pendingLeaves =
+  teacherLeavesRef().where('status', isEqualTo: 'pending').snapshots();
+
+  // Bell वरच्या संख्येसाठी.
+  late final _bellLeaves =
   teacherLeavesRef().where('status', isEqualTo: 'pending').snapshots();
 
   String _greeting() {
@@ -250,17 +257,30 @@ class _HomeScreenState extends State<HomeScreen> {
                         ],
                       ),
                     ),
-                    _headerButton(
-                      onTap: () => _go(5),
-                      child: Badge(
-                        isLabelVisible: s.unreadMessages > 0,
-                        label: Text('${s.unreadMessages}'),
-                        child: const Icon(
-                          Icons.notifications_none_rounded,
-                          color: Colors.white,
-                          size: 23,
-                        ),
-                      ),
+                    StreamBuilder(
+                      stream: _bellLeaves,
+                      builder: (context, snap) {
+                        final count = s.unreadMessages +
+                            (snap.data?.docs.length ?? 0);
+                        return _headerButton(
+                          onTap: () => Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => NotificationsScreen(
+                                onNavigate: widget.onNavigate,
+                              ),
+                            ),
+                          ),
+                          child: Badge(
+                            isLabelVisible: count > 0,
+                            label: Text('$count'),
+                            child: const Icon(
+                              Icons.notifications_none_rounded,
+                              color: Colors.white,
+                              size: 23,
+                            ),
+                          ),
+                        );
+                      },
                     ),
                     const SizedBox(width: 8),
                     _headerButton(
@@ -347,7 +367,7 @@ class _HomeScreenState extends State<HomeScreen> {
           builder: (context, constraints) {
             const gap = 10.0;
             // एका ओळीत 6 छोटे cards; screen पेक्षा जास्त असतील तर आडवं scroll होतं.
-            const width = 76.0;
+            const width = 90.0; // 'Class Learning' पूर्ण दिसावं म्हणून.
 
             final tiles = <Widget>[
               _tile(
@@ -359,40 +379,6 @@ class _HomeScreenState extends State<HomeScreen> {
                 onTap: () => Navigator.of(context).push(
                   MaterialPageRoute(builder: (_) => const MyStudentsScreen()),
                 ),
-              ),
-              _tile(
-                width: width,
-                icon: Icons.fact_check_rounded,
-                label: 'Attendance',
-                color: const Color(0xFF168C80),
-                light: const Color(0xFFE5F5F0),
-                dot: !s.attendanceSaved,
-                onTap: () => _go(1),
-              ),
-              _tile(
-                width: width,
-                icon: Icons.photo_library_rounded,
-                label: 'Photos',
-                color: const Color(0xFFD18B37),
-                light: const Color(0xFFFFF3E3),
-                onTap: () => _go(2),
-              ),
-              _tile(
-                width: width,
-                icon: Icons.menu_book_rounded,
-                label: 'Class Diary',
-                color: const Color(0xFF7963C9),
-                light: const Color(0xFFF0ECFF),
-                dot: !s.diaryPublished,
-                onTap: () => _go(3),
-              ),
-              _tile(
-                width: width,
-                icon: Icons.campaign_rounded,
-                label: 'Circulars',
-                color: const Color(0xFF4786C7),
-                light: const Color(0xFFEAF2FF),
-                onTap: () => _go(4),
               ),
               _tile(
                 width: width,
@@ -420,6 +406,18 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
               _tile(
                 width: width,
+                icon: Icons.school_rounded,
+                label: 'Class Learning',
+                color: const Color(0xFF7761C5),
+                light: const Color(0xFFEDE8FB),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const TeacherLearningScreen(),
+                  ),
+                ),
+              ),
+              _tile(
+                width: width,
                 icon: Icons.checklist_rounded,
                 label: 'Syllabus',
                 color: const Color(0xFF2F8877),
@@ -437,6 +435,18 @@ class _HomeScreenState extends State<HomeScreen> {
                 onTap: () => Navigator.of(context).push(
                   MaterialPageRoute<void>(
                     builder: (_) => const QrCodesScreen(),
+                  ),
+                ),
+              ),
+              _tile(
+                width: width,
+                icon: Icons.assignment_turned_in_rounded,
+                label: 'Surprise Test',
+                color: const Color(0xFFB86E1F),
+                light: const Color(0xFFFFF0D9),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const SurpriseTestScreen(),
                   ),
                 ),
               ),

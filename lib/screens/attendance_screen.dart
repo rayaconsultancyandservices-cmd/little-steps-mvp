@@ -14,6 +14,7 @@ import 'package:tflite_flutter/tflite_flutter.dart';
 
 import '../state/app_state.dart';
 import '../widgets/page_app_bar.dart';
+import 'attendance_history_screen.dart';
 
 // Attendance status codes
 const String _kPresent = 'P';
@@ -110,11 +111,14 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
 
     for (final c in app.students) {
       final st = old[c.id] ?? _Student(c.id, c.name);
-      if (!st.touched && st.status == null) {
+      // Teacher ने आत्ता बदललं नसेल तर save झालेली नोंद (leave सुद्धा) घेतो.
+      if (!st.touched) {
         final saved = app.attendanceStatuses[c.id];
         if (saved != null && saved.isNotEmpty) {
           st.status = saved;
           st.reason = app.attendanceReasons[c.id];
+          st.aiUnsure = false;
+          st.notSeen = false;
         }
       }
       next.add(st);
@@ -237,15 +241,19 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
   // ---------------------------------------------------------------
   static const String _modelAsset = 'assets/models/mobilefacenet.tflite';
 
-  // Model ला लागणारी pixel range: 0..255 -> (p - mean) / scale.
-  // mean 0, scale 255 = 0..1. metadata.json प्रमाणे तपासा.
-  static const double _pixelMean = 0;
-  static const double _pixelScale = 255;
+  // Model ला लागणारी pixel range: (mean, scale), value = (p - mean) / scale.
+  // (0, 255) = 0..1 आणि (127.5, 128) = -1..1. पहिलीने चेहरे वेगळे ओळखता
+  // आले नाहीत तर दुसरी वापरून बघतो.
+  static const List<(double, double)> _pixelRanges = [(0, 255), (127.5, 128)];
+  (double, double) _range = _pixelRanges.first;
+
+  // दोन वेगळ्या मुलांचा score यापेक्षा जास्त = AI ला फरक कळत नाही.
+  static const double _tooSimilar = 0.9;
 
   static const double _sureScore = 0.62; // यापेक्षा जास्त = Present
   static const double _unsureScore = 0.48; // मधला = Teacher ने तपासावं
 
-  /// studentId -> (profile photo, त्याचा signature). Photo बदलला तर पुन्हा काढतो.
+  /// studentId + range -> (profile photo, त्याचा signature). Photo बदलला तर पुन्हा काढतो.
   final Map<String, (String, List<double>)> _profiles = {};
 
   Future<void> scanWithCamera() async {
@@ -282,36 +290,48 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
       );
       model = await Interpreter.fromAsset(_modelAsset);
 
-      // Profile photos चे signatures
-      final known = <String, List<double>>{};
-      for (final entry in photos.entries) {
-        final cached = _profiles[entry.key];
-        if (cached != null && cached.$1 == entry.value) {
-          known[entry.key] = cached.$2;
-          continue;
+      // Profile photos चे signatures. योग्य pixel range निवडतो.
+      var known = <String, List<double>>{};
+      var closest = (score: double.infinity, a: '', b: '');
+      var bestRange = _pixelRanges.first;
+      for (final range in _pixelRanges) {
+        _range = range;
+        final signs = await _profileSigns(photos, detector, model);
+        final pair = _closestPair(signs);
+        debugPrint('AI scan range $range: closest score ${pair.score}');
+        if (pair.score < closest.score) {
+          known = signs;
+          closest = pair;
+          bestRange = range;
         }
-        final faces =
-        await _facesIn(base64Decode(entry.value), detector, model);
-        if (faces.length == 1) {
-          known[entry.key] = faces.first;
-          _profiles[entry.key] = (entry.value, faces.first);
-        }
+        if (pair.score <= _tooSimilar) break;
       }
+      _range = bestRange; // वर्गाच्या फोटोसाठी तीच range.
+
       if (known.isEmpty) {
         _snack('No clear face in the profile pictures. Ask the Admin to '
             'upload front-face photos.');
         return;
       }
-      // वेगवेगळी मुलं एकसारखी दिसत असतील तर model/pixel range चुकीची आहे.
-      final list = known.values.toList();
-      for (var i = 0; i < list.length; i++) {
-        for (var j = i + 1; j < list.length; j++) {
-          if (_similarity(list[i], list[j]) > 0.9) {
-            _snack('Cannot tell students apart. Check the AI model settings '
-                'and profile pictures. Nothing was marked.');
-            return;
+
+      // एकमेकांसारख्या दिसणाऱ्या मुलांना आपोआप mark करायचं नाही.
+      final alike = <String>{};
+      final ids = known.keys.toList();
+      for (var i = 0; i < ids.length; i++) {
+        for (var j = i + 1; j < ids.length; j++) {
+          if (_similarity(known[ids[i]]!, known[ids[j]]!) > _tooSimilar) {
+            alike.addAll([ids[i], ids[j]]);
           }
         }
+      }
+      if (alike.length == known.length && alike.isNotEmpty) {
+        String nameOf(String id) =>
+            students.where((s) => s.id == id).map((s) => s.name).join();
+        _snack('AI cannot tell the profile pictures apart '
+            '(${nameOf(closest.a)} and ${nameOf(closest.b)}: '
+            '${closest.score.toStringAsFixed(2)}). Nothing was marked. '
+            'Please mark attendance by hand.');
+        return;
       }
 
       final seen = await _facesIn(await shot.readAsBytes(), detector, model);
@@ -323,11 +343,14 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
 
       // सर्व चेहरा-विद्यार्थी जोड्या, जास्त score आधी. एक चेहरा = एक मूल.
       final pairs = <(double, int, _Student)>[];
+      var top = 0.0; // सर्वात जास्त जुळलेला score (तपासणीसाठी).
       for (var f = 0; f < seen.length; f++) {
         for (final s in students) {
           final sign = known[s.id];
           if (sign == null) continue;
           final score = _similarity(seen[f], sign);
+          if (score > top) top = score;
+          debugPrint('AI scan: face $f, ${s.name}: $score');
           if (score >= _unsureScore) pairs.add((score, f, s));
         }
       }
@@ -351,7 +374,9 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
           s.aiUnsure = false;
           s.notSeen = false;
           if (score == null) {
-            s.notSeen = true;
+            s.notSeen = matched.isNotEmpty;
+          } else if (alike.contains(s.id)) {
+            s.aiUnsure = true; // Teacher ने स्वतः तपासावं.
           } else if (score >= _sureScore) {
             s.status = _kPresent;
             s.touched = true;
@@ -363,8 +388,12 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
         }
       });
       final noPhoto = students.length - known.length;
-      _snack('$marked marked present.'
+      _snack(matched.isEmpty
+          ? 'No student matched (faces found: ${seen.length}, best score: '
+          '${top.toStringAsFixed(2)}). Please mark attendance by hand.'
+          : '$marked marked present.'
           '${noPhoto > 0 ? ' $noPhoto without a usable profile picture.' : ''}'
+          '${alike.isNotEmpty ? ' ${alike.length} look alike, check them.' : ''}'
           ' Please verify before saving.');
     } catch (e) {
       if (mounted) _snack('Scan failed: $e');
@@ -378,6 +407,46 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
       }
       if (mounted) setState(() => isScanning = false);
     }
+  }
+
+  /// प्रत्येक profile photo मध्ये एकच चेहरा असेल तर त्याचा signature.
+  Future<Map<String, List<double>>> _profileSigns(
+      Map<String, String> photos,
+      FaceDetector detector,
+      Interpreter model,
+      ) async {
+    final signs = <String, List<double>>{};
+    for (final entry in photos.entries) {
+      final key = '${entry.key}|${_range.$2}';
+      final cached = _profiles[key];
+      if (cached != null && cached.$1 == entry.value) {
+        signs[entry.key] = cached.$2;
+        continue;
+      }
+      final faces = await _facesIn(base64Decode(entry.value), detector, model);
+      if (faces.length == 1) {
+        signs[entry.key] = faces.first;
+        _profiles[key] = (entry.value, faces.first);
+      }
+    }
+    return signs;
+  }
+
+  /// सर्वात जास्त एकसारखे दिसणारे दोन students.
+  ({double score, String a, String b}) _closestPair(
+      Map<String, List<double>> signs,
+      ) {
+    var best = (score: 0.0, a: '', b: '');
+    final ids = signs.keys.toList();
+    for (var i = 0; i < ids.length; i++) {
+      for (var j = i + 1; j < ids.length; j++) {
+        final score = _similarity(signs[ids[i]]!, signs[ids[j]]!);
+        if (score > best.score) best = (score: score, a: ids[i], b: ids[j]);
+      }
+    }
+    // एकही चेहरा नसेल तर ही range निवडली जाऊ नये.
+    if (signs.isEmpty) best = (score: 2.0, a: '', b: '');
+    return best;
   }
 
   /// Admin ने student record मध्ये ठेवलेले profile photos (base64).
@@ -440,7 +509,7 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
       double value(int x, int y, int c) {
         final p = small.getPixel(x, y);
         final raw = c == 0 ? p.r : (c == 1 ? p.g : p.b);
-        return (raw - _pixelMean) / _pixelScale;
+        return (raw - _range.$1) / _range.$2;
       }
 
       final Object one = channelsFirst
@@ -567,7 +636,13 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
     }
 
     if (!mounted) return;
-    setState(() => isSaving = false);
+    setState(() {
+      isSaving = false;
+      // Save झाल्यावर आलेली leave approval पण screen वर दिसावी.
+      for (final s in students) {
+        s.touched = false;
+      }
+    });
 
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -630,6 +705,18 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
         subtitle:
         '${AppState.instance.className} · ${AppState.dateLabel(DateTime.now())}',
         onBack: widget.onBack,
+        actions: [
+          IconButton(
+            tooltip: 'Previous attendance',
+            icon: const Icon(Icons.history_rounded),
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => const AttendanceHistoryScreen(),
+              ),
+            ),
+          ),
+        ],
       ),
       body: Column(
         children: [

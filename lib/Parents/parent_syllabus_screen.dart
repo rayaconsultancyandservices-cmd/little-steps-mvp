@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -26,7 +28,7 @@ import 'parent_tests_screen.dart';
 ///   classes/{classId}/syllabusFiles/{id}     subject, textbookName, url
 ///   classes/{classId}/syllabusChapters/{id}
 ///     subject, textbookName, chapterNumber, chapterTitle,
-///     status ('pending' | 'completed'), completedOn, completedBy,
+///     status ('pending' | 'in_progress' | 'completed'), startedOn, startedBy, completedOn, completedBy,
 ///     homework, chapterNote
 class ParentSyllabusScreen extends StatefulWidget {
   const ParentSyllabusScreen({super.key, this.subject});
@@ -46,6 +48,8 @@ class _Chapter {
     required this.number,
     required this.title,
     required this.completed,
+    required this.inProgress,
+    this.startedOn,
     this.completedOn,
     this.completedBy = '',
     this.homework = '',
@@ -59,6 +63,8 @@ class _Chapter {
   final String number;
   final String title;
   final bool completed;
+  final bool inProgress;
+  final DateTime? startedOn;
   final DateTime? completedOn;
   final String completedBy;
   final String homework;
@@ -68,6 +74,7 @@ class _Chapter {
 
   factory _Chapter.fromMap(Map<String, dynamic> m) {
     final on = m['completedOn'];
+    final start = m['startedOn'];
     return _Chapter(
       subject: (m['subject'] ?? '').toString().trim(),
       textbook: (m['textbookName'] ?? '').toString().trim(),
@@ -75,6 +82,8 @@ class _Chapter {
       title: (m['chapterTitle'] ?? '').toString().trim(),
       // `status` नसेल (जुने chapters) तर pending.
       completed: (m['status'] ?? 'pending') == 'completed',
+      inProgress: m['status'] == 'in_progress',
+      startedOn: start is Timestamp ? start.toDate() : null,
       completedOn: on is Timestamp ? on.toDate() : null,
       completedBy: (m['completedBy'] ?? '').toString().trim(),
       homework: (m['homework'] ?? '').toString().trim(),
@@ -483,14 +492,44 @@ class _ParentSyllabusScreenState extends State<ParentSyllabusScreen> {
     );
   }
 
+  // Teacher चा homework फोटो app मध्येच उघडतो; इतर link बाहेर उघडते.
+  void _openFile(String url) {
+    if (!url.startsWith('data:image')) {
+      _openPdf(url);
+      return;
+    }
+    final bytes = base64Decode(url.substring(url.indexOf(',') + 1));
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => Dialog(
+        insetPadding: const EdgeInsets.all(12),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(child: InteractiveViewer(child: Image.memory(bytes))),
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Close'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _chapterRow(_Chapter c) {
     final chips = _linkedChips(c);
     String? note;
+    final started =
+    c.startedOn == null ? '' : 'Started ${learnShortDate(c.startedOn)}';
     if (c.completed) {
-      final when = c.completedOn == null
+      var when = c.completedOn == null
           ? 'Completed'
           : 'Completed ${learnShortDate(c.completedOn)}';
-      note = c.completedBy.isEmpty ? when : '$when · ${c.completedBy}';
+      if (c.completedBy.isNotEmpty) when = '$when · ${c.completedBy}';
+      note = started.isEmpty ? when : '$started\n$when';
+    } else if (c.inProgress) {
+      note = started.isEmpty ? 'In progress' : 'In progress · $started';
     }
 
     return Padding(
@@ -504,6 +543,9 @@ class _ParentSyllabusScreenState extends State<ParentSyllabusScreen> {
             decoration: BoxDecoration(
               color: c.completed ? kLearnGreen : ParentColors.tint,
               shape: BoxShape.circle,
+              border: c.inProgress
+                  ? Border.all(color: Colors.orange, width: 2)
+                  : null,
             ),
             child: c.completed
                 ? const Icon(Icons.check_rounded, size: 17, color: Colors.white)
@@ -534,9 +576,11 @@ class _ParentSyllabusScreenState extends State<ParentSyllabusScreen> {
                     padding: const EdgeInsets.only(top: 2),
                     child: Text(
                       note,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 11,
-                        color: kLearnGreen,
+                        color: c.completed
+                            ? kLearnGreen
+                            : Colors.orange.shade800,
                       ),
                     ),
                   ),
@@ -582,7 +626,7 @@ class _ParentSyllabusScreenState extends State<ParentSyllabusScreen> {
                             ),
                           if (c.fileUrl.isNotEmpty)
                             TextButton.icon(
-                              onPressed: () => _openPdf(c.fileUrl),
+                              onPressed: () => _openFile(c.fileUrl),
                               icon: const Icon(Icons.attach_file_rounded, size: 18),
                               label: Text(c.fileName.isEmpty ? 'Open file' : c.fileName,
                                   overflow: TextOverflow.ellipsis),
@@ -595,7 +639,8 @@ class _ParentSyllabusScreenState extends State<ParentSyllabusScreen> {
             ),
           ),
           if (!c.completed)
-            const LearnChip('Pending', fg: kLearnOrange, bg: kLearnOrangeBg),
+            LearnChip(c.inProgress ? 'In progress' : 'Pending',
+                fg: kLearnOrange, bg: kLearnOrangeBg),
         ],
       ),
     );

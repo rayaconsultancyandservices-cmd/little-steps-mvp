@@ -3,12 +3,11 @@ import 'package:flutter/material.dart';
 import '../qr/qr_widgets.dart';
 import '../state/app_state.dart';
 import '../theme/app_colors.dart';
+import '../widgets/page_app_bar.dart';
 
 /// Teacher app: स्वतःचे QR codes (text / audio / video) तयार करा आणि share करा.
 class QrCodesScreen extends StatelessWidget {
   const QrCodesScreen({super.key});
-
-  static const Color _dark = Color(0xFF183B45);
 
   void _create(BuildContext context) {
     final s = AppState.instance;
@@ -29,13 +28,10 @@ class QrCodesScreen extends StatelessWidget {
     final uid = AppState.instance.uid;
     return Scaffold(
       backgroundColor: const Color(0xFFF4F7F8),
-      appBar: AppBar(
-        backgroundColor: Colors.white,
-        surfaceTintColor: Colors.transparent,
-        title: const Text(
-          'QR Codes',
-          style: TextStyle(fontWeight: FontWeight.w800, color: _dark),
-        ),
+      // Class Learning सारखाच cream header.
+      appBar: buildPageAppBar(
+        title: 'QR Codes',
+        onBack: () => Navigator.of(context).pop(),
       ),
       floatingActionButton: FloatingActionButton.extended(
         backgroundColor: AppColors.primary,
@@ -47,11 +43,11 @@ class QrCodesScreen extends StatelessWidget {
       body: uid.isEmpty
           ? const Center(child: Text('Please sign in again.'))
           : QrLibrary(
-              ownerUid: uid,
-              accent: AppColors.primary,
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),
-              onCreate: () => _create(context),
-            ),
+        ownerUid: uid,
+        accent: AppColors.primary,
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),
+        onCreate: () => _create(context),
+      ),
     );
   }
 }

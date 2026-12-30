@@ -1,9 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:file_picker/file_picker.dart';
-import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -26,7 +25,7 @@ import '../widgets/page_app_bar.dart';
 ///   classes/{classId}/syllabusChapters/{id}  subject, textbookName,
 ///                                            chapterNumber, chapterTitle
 /// Teacher लिहितो (chapter document मध्ये):
-///   status ('pending' | 'completed'), completedOn, completedBy,
+///   status ('pending' | 'in_progress' | 'completed'), startedOn, startedBy, completedOn, completedBy,
 ///   homework, chapterNote, noteUpdatedOn, noteUpdatedBy
 class SyllabusScreen extends StatefulWidget {
   const SyllabusScreen({super.key});
@@ -46,7 +45,7 @@ int _num(String v) => int.tryParse(v) ?? 0;
 /// Home screen सारखाच background color.
 const _homeBackground = Color(0xFFF4F7F8);
 
-/// Syllabus च्या तिन्ही screens साठी एकच background (वरच्या bar सकट).
+/// Syllabus च्या तिन्ही screens साठी: cream header + फिकट background.
 class _PageScaffold extends StatelessWidget {
   const _PageScaffold({required this.appBar, required this.body});
 
@@ -59,7 +58,7 @@ class _PageScaffold extends StatelessWidget {
     return Theme(
       data: theme.copyWith(
         appBarTheme: theme.appBarTheme.copyWith(
-          backgroundColor: _homeBackground,
+          backgroundColor: AppColors.background, // Class Learning सारखा header
           surfaceTintColor: Colors.transparent,
           scrolledUnderElevation: 0,
         ),
@@ -95,11 +94,14 @@ class _Chapter {
     required this.number,
     required this.title,
     required this.completed,
+    required this.inProgress,
+    this.startedOn,
     this.completedOn,
     this.completedBy = '',
     this.homework = '',
     this.note = '',
     this.fileName = '',
+    this.fileUrl = '',
   });
 
   final String id;
@@ -108,15 +110,19 @@ class _Chapter {
   final String number;
   final String title;
   final bool completed;
+  final bool inProgress;
+  final DateTime? startedOn;
   final DateTime? completedOn;
   final String completedBy;
   final String homework;
   final String note;
   final String fileName;
+  final String fileUrl;
 
   factory _Chapter.fromDoc(QueryDocumentSnapshot<Map<String, dynamic>> d) {
     final m = d.data();
     final on = m['completedOn'];
+    final start = m['startedOn'];
     return _Chapter(
       id: d.id,
       subject: (m['subject'] ?? '').toString().trim(),
@@ -125,11 +131,14 @@ class _Chapter {
       title: (m['chapterTitle'] ?? '').toString().trim(),
       // `status` नसेल (जुने chapters) तर pending समजायचं.
       completed: (m['status'] ?? 'pending') == 'completed',
+      inProgress: m['status'] == 'in_progress',
+      startedOn: start is Timestamp ? start.toDate() : null,
       completedOn: on is Timestamp ? on.toDate() : null,
       completedBy: (m['completedBy'] ?? '').toString(),
       homework: (m['homework'] ?? '').toString().trim(),
       note: (m['chapterNote'] ?? '').toString().trim(),
       fileName: (m['homeworkFileName'] ?? '').toString(),
+      fileUrl: (m['homeworkFileUrl'] ?? '').toString(),
     );
   }
 
@@ -528,8 +537,41 @@ class _SubjectScreenState extends State<_SubjectScreen> {
     }
   }
 
-  Future<void> _setDone(_Chapter c, bool done) async {
+  /// Teacher ने chapter शिकवायला सुरुवात केली (start = false म्हणजे Undo).
+  Future<void> _setStarted(_Chapter c, bool start) async {
     if (_busy.contains(c.id)) return;
+    setState(() => _busy.add(c.id));
+    try {
+      await widget.chaptersCol.doc(c.id).update(
+        start
+            ? {
+          'status': 'in_progress',
+          'startedOn': Timestamp.now(),
+          'startedBy': widget.teacherName,
+        }
+            : {
+          'status': 'pending',
+          'startedOn': FieldValue.delete(),
+          'startedBy': FieldValue.delete(),
+        },
+      );
+      final label = c.number.isEmpty ? 'Chapter' : 'Chapter ${c.number}';
+      _snack(start ? '$label is now in progress' : '$label set back to pending');
+    } catch (e) {
+      _error(e);
+    } finally {
+      if (mounted) setState(() => _busy.remove(c.id));
+    }
+  }
+
+  /// Chapter पूर्ण झाल्यावर लगेच Homework / note ची sheet उघडते.
+  Future<void> _complete(_Chapter c) async {
+    final saved = await _setDone(c, true);
+    if (saved && mounted) await _editHomework(c);
+  }
+
+  Future<bool> _setDone(_Chapter c, bool done) async {
+    if (_busy.contains(c.id)) return false;
     setState(() => _busy.add(c.id));
     try {
       await widget.chaptersCol.doc(c.id).update(
@@ -540,20 +582,18 @@ class _SubjectScreenState extends State<_SubjectScreen> {
           'completedBy': widget.teacherName,
         }
             : {
-          'status': 'pending',
+          // सुरू केलेली तारीख असेल तर पुन्हा In progress.
+          'status': c.startedOn == null ? 'pending' : 'in_progress',
           'completedOn': FieldValue.delete(),
           'completedBy': FieldValue.delete(),
         },
       );
       final label = c.number.isEmpty ? 'Chapter' : 'Chapter ${c.number}';
-      _snack(
-        done ? '$label marked as completed' : '$label set back to pending',
-        action: done
-            ? SnackBarAction(label: 'Undo', onPressed: () => _setDone(c, false))
-            : null,
-      );
+      _snack(done ? '$label marked as completed' : '$label reopened');
+      return true;
     } catch (e) {
       _error(e);
+      return false;
     } finally {
       if (mounted) setState(() => _busy.remove(c.id));
     }
@@ -584,22 +624,12 @@ class _SubjectScreenState extends State<_SubjectScreen> {
         'noteUpdatedOn': Timestamp.now(),
         'noteUpdatedBy': widget.teacherName,
       };
-      final file = result.file;
-      if (file != null) {
-        _snack('Uploading ${file.name}...');
-        final ext = file.name.split('.').last.toLowerCase();
-        final ref = FirebaseStorage.instance.ref(
-            'homework/${widget.chaptersCol.parent!.id}/${c.id}/'
-                '${DateTime.now().millisecondsSinceEpoch}.$ext');
-        final type = ext == 'pdf'
-            ? 'application/pdf'
-            : ext == 'png'
-            ? 'image/png'
-            : 'image/jpeg';
-        await ref.putData(file.bytes, SettableMetadata(contentType: type));
-        data['homeworkFileUrl'] = await ref.getDownloadURL();
-        data['homeworkFileName'] = file.name;
-      } else if (result.removeFile) {
+      // Storage शिवाय: फोटो base64 म्हणून chapter मध्येच save होतो.
+      final photo = result.photo;
+      if (photo != null) {
+        data['homeworkFileUrl'] = 'data:image/jpeg;base64,${base64Encode(photo)}';
+        data['homeworkFileName'] = 'Homework photo';
+      } else if (result.removePhoto) {
         data['homeworkFileUrl'] = '';
         data['homeworkFileName'] = '';
       }
@@ -707,7 +737,11 @@ class _SubjectScreenState extends State<_SubjectScreen> {
     return Column(
       children: [
         for (final c in chapters)
-          AppCard(child: _chapterRow(c, showBook)),
+          AppCard(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            margin: const EdgeInsets.only(bottom: 8),
+            child: _chapterRow(c, showBook),
+          ),
       ],
     );
   }
@@ -749,17 +783,32 @@ class _SubjectScreenState extends State<_SubjectScreen> {
     );
   }
 
+  // Start / Complete साठी लहान button (theme मधला मोठा size इथे नको).
+  static final ButtonStyle _smallButton = FilledButton.styleFrom(
+    minimumSize: const Size(60, 30),
+    padding: const EdgeInsets.symmetric(horizontal: 10),
+    tapTargetSize: MaterialTapTargetSize.padded,
+    visualDensity: VisualDensity.standard,
+    textStyle: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+  );
+
   Widget _chapterRow(_Chapter c, bool showBook) {
     final busy = _busy.contains(c.id);
     final hasText = c.homework.isNotEmpty ||
         c.note.isNotEmpty ||
         c.fileName.isNotEmpty;
 
+    final started =
+    c.startedOn == null ? '' : 'Started on ${_date(c.startedOn!)}';
     var status = 'Pending';
     if (c.completed) {
-      status = c.completedOn == null
+      final done = c.completedOn == null
           ? 'Completed'
           : 'Completed on ${_date(c.completedOn!)}';
+      status = started.isEmpty ? done : '$started\n$done';
+    } else if (c.inProgress) {
+      status = started.isEmpty ? 'In progress' : 'In progress\n$started';
     }
 
     return Column(
@@ -768,35 +817,44 @@ class _SubjectScreenState extends State<_SubjectScreen> {
         Row(
           children: [
             Container(
-              width: 34,
-              height: 34,
+              width: 28,
+              height: 28,
               alignment: Alignment.center,
               decoration: BoxDecoration(
                 color: c.completed ? AppColors.primary : AppColors.orangeLight,
+                border: c.inProgress
+                    ? Border.all(color: Colors.orange, width: 2)
+                    : null,
                 shape: BoxShape.circle,
               ),
               child: c.completed
-                  ? const Icon(Icons.check, size: 18, color: Colors.white)
+                  ? const Icon(Icons.check, size: 15, color: Colors.white)
                   : Text(
                 c.number.isEmpty ? '-' : c.number,
                 style: const TextStyle(
-                  fontSize: 13,
+                  fontSize: 12,
                   fontWeight: FontWeight.w700,
                   color: AppColors.text,
                 ),
               ),
             ),
-            const SizedBox(width: 12),
+            const SizedBox(width: 10),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    c.displayTitle,
-                    style: const TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w700,
-                      color: AppColors.text,
+                  // नाव नेहमी एका ओळीत; फार लांब असेल तर अक्षर थोडं लहान होतं.
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      c.displayTitle,
+                      maxLines: 1,
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.text,
+                      ),
                     ),
                   ),
                   const SizedBox(height: 2),
@@ -805,8 +863,12 @@ class _SubjectScreenState extends State<_SubjectScreen> {
                         ? '${c.textbook} • $status'
                         : status,
                     style: TextStyle(
-                      fontSize: 12,
-                      color: c.completed ? AppColors.primary : AppColors.muted,
+                      fontSize: 11,
+                      color: c.completed
+                          ? AppColors.primary
+                          : c.inProgress
+                          ? Colors.orange.shade800
+                          : AppColors.muted,
                     ),
                   ),
                 ],
@@ -824,6 +886,12 @@ class _SubjectScreenState extends State<_SubjectScreen> {
             else if (c.completed)
                 PopupMenuButton<String>(
                   icon: const Icon(Icons.more_vert, color: AppColors.muted),
+                  iconSize: 20,
+                  style: IconButton.styleFrom(
+                    minimumSize: const Size(28, 32),
+                    padding: EdgeInsets.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
                   tooltip: 'More',
                   padding: EdgeInsets.zero,
                   onSelected: (value) {
@@ -843,11 +911,33 @@ class _SubjectScreenState extends State<_SubjectScreen> {
                     const PopupMenuItem(value: 'undo', child: Text('Undo')),
                   ],
                 )
-              else
-                FilledButton.tonal(
-                  onPressed: () => _setDone(c, true),
-                  child: const Text('Done'),
-                ),
+              else if (c.inProgress) ...[
+                  FilledButton(
+                    onPressed: () => _complete(c),
+                    style: _smallButton,
+                    child: const Text('Complete'),
+                  ),
+                  PopupMenuButton<String>(
+                    icon: const Icon(Icons.more_vert, color: AppColors.muted),
+                    iconSize: 20,
+                    style: IconButton.styleFrom(
+                      minimumSize: const Size(28, 32),
+                      padding: EdgeInsets.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    tooltip: 'More',
+                    padding: EdgeInsets.zero,
+                    onSelected: (_) => _setStarted(c, false),
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(value: 'undo', child: Text('Undo start')),
+                    ],
+                  ),
+                ] else
+                  FilledButton.tonal(
+                    onPressed: () => _setStarted(c, true),
+                    style: _smallButton,
+                    child: const Text('Start'),
+                  ),
           ],
         ),
       ],
@@ -856,18 +946,12 @@ class _SubjectScreenState extends State<_SubjectScreen> {
 }
 
 // Homework + note लिहिण्यासाठी bottom sheet.
-class _Attachment {
-  _Attachment(this.name, this.bytes);
-  final String name;
-  final Uint8List bytes;
-}
-
 class _SheetResult {
-  _SheetResult(this.homework, this.note, this.file, this.removeFile);
+  _SheetResult(this.homework, this.note, this.photo, this.removePhoto);
   final String homework;
   final String note;
-  final _Attachment? file;
-  final bool removeFile;
+  final Uint8List? photo;
+  final bool removePhoto;
 }
 
 class _HomeworkSheet extends StatefulWidget {
@@ -893,48 +977,40 @@ class _HomeworkSheetState extends State<_HomeworkSheet> {
   late final TextEditingController _note =
   TextEditingController(text: widget.note);
 
-  static const _maxBytes = 10 * 1024 * 1024;
-  _Attachment? _file;
+  // Firestore document 1 MB पेक्षा मोठा होऊ शकत नाही.
+  static const _maxBytes = 600000;
+  Uint8List? _photo;
   late String _fileName = widget.fileName;
   String? _fileError;
 
-  void _setFile(String name, Uint8List bytes) {
-    if (!mounted) return;
-    setState(() {
-      if (bytes.length > _maxBytes) {
-        _fileError = 'Choose a file smaller than 10 MB.';
-      } else {
-        _file = _Attachment(name, bytes);
-        _fileName = name;
-        _fileError = null;
-      }
-    });
-  }
-
   Future<void> _pickPhoto(ImageSource source) async {
     try {
-      final photo = await ImagePicker()
-          .pickImage(source: source, maxWidth: 1600, imageQuality: 75);
-      if (photo == null) return;
-      _setFile(photo.name, await photo.readAsBytes());
+      final picked = await ImagePicker().pickImage(
+          source: source, maxWidth: 1280, maxHeight: 1280, imageQuality: 60);
+      if (picked == null) return;
+      final bytes = await picked.readAsBytes();
+      if (!mounted) return;
+      setState(() {
+        if (bytes.length > _maxBytes) {
+          _fileError = 'This photo is too large. Please choose another.';
+        } else {
+          _photo = bytes;
+          _fileName = 'Homework photo';
+          _fileError = null;
+        }
+      });
     } catch (_) {
       if (mounted) setState(() => _fileError = 'Could not add the photo.');
     }
   }
 
-  Future<void> _pickPdf() async {
-    try {
-      final file = await FilePicker.pickFile(
-        type: FileType.custom,
-        allowedExtensions: ['pdf'],
-      );
-      if (file == null) return;
-      final bytes = await file.readAsBytes();
-      if (!mounted) return;
-      _setFile(file.name, bytes);
-    } catch (_) {
-      if (mounted) setState(() => _fileError = 'Could not add the PDF.');
-    }
+  void _save() {
+    Navigator.of(context).pop(_SheetResult(
+      _hw.text.trim(),
+      _note.text.trim(),
+      _photo,
+      widget.fileName.isNotEmpty && _fileName.isEmpty,
+    ));
   }
 
   @override
@@ -1001,12 +1077,6 @@ class _HomeworkSheetState extends State<_HomeworkSheet> {
                   icon: const Icon(Icons.image_outlined, size: 18),
                   label: const Text('Photo'),
                 ),
-                OutlinedButton.icon(
-                  onPressed: _pickPdf,
-                  style: OutlinedButton.styleFrom(minimumSize: const Size(0, 40)),
-                  icon: const Icon(Icons.picture_as_pdf_outlined, size: 18),
-                  label: const Text('PDF'),
-                ),
               ],
             ),
             if (_fileName.isNotEmpty)
@@ -1019,9 +1089,9 @@ class _HomeworkSheetState extends State<_HomeworkSheet> {
                         maxLines: 1, overflow: TextOverflow.ellipsis),
                   ),
                   IconButton(
-                    tooltip: 'Remove file',
+                    tooltip: 'Remove photo',
                     onPressed: () => setState(() {
-                      _file = null;
+                      _photo = null;
                       _fileName = '';
                     }),
                     icon: const Icon(Icons.close_rounded, size: 18),
@@ -1054,12 +1124,7 @@ class _HomeworkSheetState extends State<_HomeworkSheet> {
                 const SizedBox(width: 12),
                 Expanded(
                   child: FilledButton(
-                    onPressed: () => Navigator.of(context).pop(_SheetResult(
-                      _hw.text.trim(),
-                      _note.text.trim(),
-                      _file,
-                      widget.fileName.isNotEmpty && _fileName.isEmpty,
-                    )),
+                    onPressed: _save,
                     child: const Text('Save'),
                   ),
                 ),

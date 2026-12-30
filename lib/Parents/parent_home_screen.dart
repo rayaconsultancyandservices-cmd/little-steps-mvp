@@ -1,3 +1,4 @@
+import 'package:little_steps_mvp/widgets/surprise_test_widgets.dart';
 import 'dart:async';
 import 'dart:typed_data';
 
@@ -208,7 +209,7 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
           _header(context, s, notifs),
           // बदल: Hero card आता tap करता येत नाही (Attendance आता quick-action मधून उघडतो).
           _heroCard(s),
-          _quickActions(context, due != null, s.unreadMessages > 0),
+          _quickActions(context, due != null, s.unreadMessages),
           _learningCard(context),
           if (s.pendingAckCount > 0) _ackBanner(s.pendingAckCount),
           if (due != null) _feeBanner(due, today),
@@ -700,9 +701,9 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
   // ---------------------------------------------------------------
   // 4. QUICK ACTIONS
   // ---------------------------------------------------------------
-  Widget _quickActions(BuildContext context, bool feeDue, bool msgUnread) {
+  Widget _quickActions(BuildContext context, bool feeDue, int msgUnread) {
     Widget item(IconData icon, String label, VoidCallback onTap,
-        {bool dot = false}) {
+        {bool dot = false, int count = 0}) {
       return SizedBox(
         width: 76,
         child: _Tap(
@@ -724,6 +725,33 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
                       ),
                       child: Icon(icon, color: ParentColors.primary, size: 21),
                     ),
+                    // Unread messages ची संख्या; chat उघडला की निघून जाते.
+                    if (count > 0)
+                      Positioned(
+                        right: -6,
+                        top: -6,
+                        child: Container(
+                          constraints: const BoxConstraints(minWidth: 18),
+                          height: 18,
+                          padding: const EdgeInsets.symmetric(horizontal: 4),
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: ParentColors.danger,
+                            borderRadius: BorderRadius.circular(9),
+                            border:
+                            Border.all(color: Colors.white, width: 1.5),
+                          ),
+                          child: Text(
+                            count > 99 ? '99+' : '$count',
+                            style: const TextStyle(
+                              fontSize: 9,
+                              height: 1.1,
+                              fontWeight: FontWeight.w900,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ),
                     if (dot)
                       Positioned(
                         right: -2,
@@ -773,7 +801,7 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
           const SizedBox(width: 10),
           item(Icons.chat_bubble_rounded, 'Message',
                   () => _push(context, const ParentMessageScreen()),
-              dot: msgUnread),
+              count: msgUnread),
           const SizedBox(width: 10),
           // बदल: तिसरा tab 'Profile' ऐवजी 'Attendance' (Profile bottom bar मध्ये आहेच).
           item(Icons.how_to_reg_rounded, 'Attendance',
@@ -789,6 +817,16 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
           const SizedBox(width: 10),
           item(Icons.qr_code_scanner_rounded, 'Scan',
                   () => _push(context, const ParentScanScreen())),
+          const SizedBox(width: 10),
+          item(
+              Icons.assignment_turned_in_rounded,
+              'Surprise Test',
+                  () => _push(
+                  context,
+                  SurpriseTestListPage(
+                    studentId: AppState.instance.child.id,
+                    studentName: AppState.instance.child.name,
+                  ))),
         ],
       ),
     );

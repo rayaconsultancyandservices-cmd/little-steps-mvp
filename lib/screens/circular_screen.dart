@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../state/app_state.dart';
+import '../theme/app_colors.dart';
 import '../widgets/page_app_bar.dart';
 
 /// Teacher: Admin ने पाठवलेले circulars आणि events फक्त पाहण्यासाठी.
@@ -35,6 +36,7 @@ class CircularScreen extends StatelessWidget {
     return DefaultTabController(
       length: 2,
       child: Scaffold(
+        backgroundColor: const Color(0xFFF4F7F8), // Home screen सारखा
         appBar: buildPageAppBar(
           title: 'Circulars',
           subtitle: 'From School Admin',
@@ -42,11 +44,15 @@ class CircularScreen extends StatelessWidget {
         ),
         body: Column(
           children: [
-            const TabBar(
-              labelColor: _primary,
-              unselectedLabelColor: _muted,
-              indicatorColor: _primary,
-              tabs: [Tab(text: 'Circulars'), Tab(text: 'Events')],
+            // tabs header चाच भाग दिसावेत म्हणून cream रंग.
+            const ColoredBox(
+              color: AppColors.background,
+              child: TabBar(
+                labelColor: _primary,
+                unselectedLabelColor: _muted,
+                indicatorColor: _primary,
+                tabs: [Tab(text: 'Circulars'), Tab(text: 'Events')],
+              ),
             ),
             Expanded(
               child: AnimatedBuilder(

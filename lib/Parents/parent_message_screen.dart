@@ -81,7 +81,12 @@ class _ParentMessageScreenState extends State<ParentMessageScreen> {
         .snapshots()
         .listen((d) {
       final data = d.data();
-      if (data == null || !mounted) return;
+      if (!mounted) return;
+      // Teacher ने chat delete केला: जुने tick status विसरतो.
+      if (data == null) {
+        setState(() => _teacherUnread = null);
+        return;
+      }
       setState(() {
         _teacherUnread = (data['teacherUnread'] as num?)?.toInt() ?? 0;
       });

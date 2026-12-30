@@ -410,6 +410,11 @@ class AppState extends ChangeNotifier {
   Map<String, String> attendanceReasons = {};
   List<_AttRow> _weekRows = [];
 
+  // आजची save झालेली हजेरी आणि आज लागू असलेली approved leave.
+  List<_AttRow> _todaySaved = [];
+  Map<String, String> _leaveToday = {}; // studentId -> कारण
+  final Set<String> _markingLeaves = {};
+
   List<PhotoBatch> photoBatches = [];
   List<DiaryPost> diaryPosts = [];
   List<CircularRecord> circulars = [];
@@ -485,6 +490,9 @@ class AppState extends ChangeNotifier {
     attendanceStatuses = {};
     attendanceReasons = {};
     _weekRows = [];
+    _todaySaved = [];
+    _leaveToday = {};
+    _markingLeaves.clear();
     photoBatches = [];
     diaryPosts = [];
     circulars = [];
@@ -549,6 +557,11 @@ class AppState extends ChangeNotifier {
           .where('classId', isEqualTo: classId)
           .where('week', isEqualTo: weekKey(DateTime.now())),
           (snap) {
+        // Teacher ने हजेरी save केलेले दिवस (फक्त leave च्या नोंदी नाहीत).
+        final savedDays = {
+          for (final d in snap.docs)
+            if (d.data()['source'] != 'leave') (d['day'] ?? '') as String,
+        };
         _weekRows = [
           for (final d in snap.docs)
             _AttRow(
@@ -559,16 +572,18 @@ class AppState extends ChangeNotifier {
             ),
         ];
         final todayRows = _weekRows.where((r) => r.day == today).toList();
-        attendanceSaved = todayRows.isNotEmpty;
-        attendanceStatuses = {for (final r in todayRows) r.studentId: r.status};
-        attendanceReasons = {
-          for (final r in todayRows)
-            if (r.reason.isNotEmpty) r.studentId: r.reason,
-        };
-        presentCount =
-            todayRows.where((r) => r.status == 'P' || r.status == 'L').length;
-        absentCount = todayRows.where((r) => r.status == 'A').length;
+        attendanceSaved = savedDays.contains(today);
+        // Chart आणि counts मध्ये फक्त save झालेले दिवस.
+        _weekRows = _weekRows.where((r) => savedDays.contains(r.day)).toList();
+        _todaySaved = todayRows;
+        _applyTodayAttendance();
       },
+    );
+
+    // Approved leave -> Absent
+    _listen(
+      _classCol('leaves').where('status', isEqualTo: 'approved'),
+      _onApprovedLeaves,
     );
 
     _startClassFeeds();
@@ -601,6 +616,102 @@ class AppState extends ChangeNotifier {
           }));
       },
     );
+  }
+
+  /// आजचे statuses: आधी leave, आणि save झालेली नोंद असेल तर तीच.
+  void _applyTodayAttendance() {
+    attendanceStatuses = {
+      for (final id in _leaveToday.keys) id: 'A',
+      for (final r in _todaySaved) r.studentId: r.status,
+    };
+    attendanceReasons = {
+      for (final e in _leaveToday.entries) e.key: e.value,
+      for (final r in _todaySaved)
+        if (r.reason.isNotEmpty) r.studentId: r.reason,
+    };
+    // Teacher ने P/L लावलेल्या मुलाला leave चं कारण दाखवायचं नाही.
+    attendanceReasons.removeWhere((id, _) => attendanceStatuses[id] != 'A');
+    presentCount = _todaySaved
+        .where((r) => r.status == 'P' || r.status == 'L')
+        .length;
+    absentCount = _todaySaved.where((r) => r.status == 'A').length;
+  }
+
+  /// Approved leaves वरून आजचा Absent दाखवतो आणि attendance मध्ये save करतो.
+  void _onApprovedLeaves(QuerySnapshot<Map<String, dynamic>> snap) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    DateTime dateOnly(Timestamp t) {
+      final d = t.toDate();
+      return DateTime(d.year, d.month, d.day);
+    }
+
+    final leaveToday = <String, String>{};
+    for (final doc in snap.docs) {
+      final leave = doc.data();
+      final studentId = (leave['studentId'] ?? '') as String;
+      final from = leave['from'];
+      if (studentId.isEmpty || from is! Timestamp) continue;
+
+      final to = leave['to'];
+      final first = dateOnly(from);
+      final last = to is Timestamp ? dateOnly(to) : first;
+      if (last.isBefore(today)) continue;
+
+      final note = '${leave['reason'] ?? ''}'.trim();
+      final reason = note.isEmpty ? 'On leave' : 'On leave: $note';
+      if (!first.isAfter(today) && today.weekday != DateTime.sunday) {
+        leaveToday[studentId] = reason;
+      }
+      if (leave['attendanceMarked'] != true) {
+        _saveLeaveAbsent(
+          doc.reference,
+          studentId,
+          first.isBefore(today) ? today : first,
+          last,
+          reason,
+        );
+      }
+    }
+    _leaveToday = leaveToday;
+    _applyTodayAttendance();
+  }
+
+  Future<void> _saveLeaveAbsent(
+      DocumentReference<Map<String, dynamic>> leave,
+      String studentId,
+      DateTime first,
+      DateTime last,
+      String reason,
+      ) async {
+    if (!_markingLeaves.add(leave.id)) return; // आधीच चालू आहे.
+    try {
+      final batch = _db.batch();
+      for (var day = first;
+      !day.isAfter(last);
+      day = DateTime(day.year, day.month, day.day + 1)) {
+        if (day.weekday == DateTime.sunday) continue;
+        final key = dayKey(day);
+        batch.set(_db.collection('attendance').doc('${key}_$studentId'), {
+          'classId': classId,
+          'studentId': studentId,
+          'day': key,
+          'week': weekKey(day),
+          'status': 'A',
+          'reason': reason,
+          'source': 'leave',
+          'savedBy': uid,
+          'savedAt': Timestamp.now(),
+        });
+      }
+      batch.update(leave, {'attendanceMarked': true});
+      await batch.commit();
+    } catch (e) {
+      lastError = '$e';
+      debugPrint('Leave attendance not saved: $e');
+    } finally {
+      _markingLeaves.remove(leave.id);
+    }
   }
 
   // =================================================================

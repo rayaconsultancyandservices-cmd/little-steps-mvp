@@ -42,10 +42,24 @@ class Leave {
         applied = _leaveDate(d['createdAt']) ?? DateTime.now(),
         type = '${d['type'] ?? ''}',
         reason = '${d['reason'] ?? ''}',
-        status = '${d['status'] ?? 'pending'}';
+        status = '${d['status'] ?? 'pending'}',
+        reviewedByName = '${d['reviewedByName'] ?? ''}'.trim(),
+        reviewedAt = _leaveDate(d['reviewedAt']);
 
   final DateTime from, to, applied;
-  final String type, reason, status;
+  final String type, reason, status, reviewedByName;
+  final DateTime? reviewedAt;
+
+  /// "Approved by Sneha Teacher on 30 Dec". Pending असेल तर रिकामं.
+  String get reviewedText {
+    if (status != 'approved' && status != 'declined') return '';
+    final action = status == 'approved' ? 'Approved' : 'Rejected';
+    // जुन्या नोंदींमध्ये नाव save झालेलं नाही.
+    final who = reviewedByName.isEmpty ? 'class teacher' : reviewedByName;
+    final when =
+    reviewedAt == null ? '' : ' on ${AppState.shortDate(reviewedAt!)}';
+    return '$action by $who$when';
+  }
 
   int get days => to.difference(from).inDays + 1;
 
@@ -105,6 +119,31 @@ Widget leaveCard(Leave l) {
                 l.reason.isEmpty ? l.type : l.reason,
                 style: const TextStyle(fontSize: 11, color: ParentColors.muted),
               ),
+              if (l.reviewedText.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    Icon(
+                      l.status == 'approved'
+                          ? Icons.verified_rounded
+                          : Icons.cancel_rounded,
+                      size: 14,
+                      color: color,
+                    ),
+                    const SizedBox(width: 5),
+                    Expanded(
+                      child: Text(
+                        l.reviewedText,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800,
+                          color: color,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ],
           ),
         ),
