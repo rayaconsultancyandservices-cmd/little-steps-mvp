@@ -2,9 +2,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../state/app_state.dart';
 import '../theme/app_colors.dart';
@@ -18,6 +20,8 @@ class _Photo {
   final int colorIndex;
   final Set<String> tags;
 }
+
+bool _isLink(String? url) => url != null && url.startsWith('https://');
 
 class PhotosScreen extends StatefulWidget {
   const PhotosScreen({super.key, this.onBack});
@@ -50,20 +54,10 @@ class _PhotosScreenState extends State<PhotosScreen> {
       if (c.firstName.isNotEmpty) c.firstName,
   ];
 
-  static const List<String> _activities = [
-    'Art & Craft',
-    'Play Time',
-    'Story Time',
-    'Music',
-    'Outdoor',
-    'Celebration',
-  ];
-
   final TextEditingController _caption = TextEditingController();
 
   int _mode = 0; // 0 = selected children, 1 = whole class
   int _counter = 0;
-  String? _activity;
   bool _sending = false;
   bool _picking = false;
   DateTime? _date; // null = आज
@@ -91,6 +85,12 @@ class _PhotosScreenState extends State<PhotosScreen> {
 
   // सुरुवातीला रिकामी list – teacher स्वतः photos जोडतो.
   final List<_Photo> _photos = [];
+
+  // Google Drive / Google Photos ची link (एका वेळी एक) आणि तिला tag केलेली मुलं.
+  String? _link;
+  final Set<String> _linkTags = <String>{};
+
+  bool get _linkNeedsTag => _mode == 0 && _link != null && _linkTags.isEmpty;
 
   @override
   void dispose() {
@@ -121,7 +121,8 @@ class _PhotosScreenState extends State<PhotosScreen> {
 
     for (final child in _children) {
       final count = _photos.where((p) => p.tags.contains(child)).length;
-      if (count > 0) map[child] = count;
+      final inLink = _link != null && _linkTags.contains(child);
+      if (count > 0 || inLink) map[child] = count;
     }
 
     return map;
@@ -129,8 +130,10 @@ class _PhotosScreenState extends State<PhotosScreen> {
 
   int get _untaggedCount => _photos.where((p) => p.tags.isEmpty).length;
 
-  Set<String> get _allTaggedChildren =>
-      _photos.fold<Set<String>>(<String>{}, (set, p) => set..addAll(p.tags));
+  Set<String> get _allTaggedChildren => _photos.fold<Set<String>>(
+    <String>{if (_link != null) ..._linkTags},
+        (set, p) => set..addAll(p.tags),
+  );
 
   // ---------------------------------------------------------------
   // ACTIONS
@@ -179,6 +182,53 @@ class _PhotosScreenState extends State<PhotosScreen> {
     } finally {
       _picking = false;
     }
+  }
+
+  // ---------------------------------------------------------------
+  // LINK
+  // ---------------------------------------------------------------
+  Future<void> _addLink() async {
+    if (_sending) return;
+    final link = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => _LinkSheet(initial: _link ?? ''),
+    );
+    if (link == null || !mounted) return;
+    setState(() => _link = link);
+    if (_mode == 0 && _linkTags.isEmpty) _editLinkTags();
+  }
+
+  void _editLinkTags() {
+    _openTagSheet(
+      title: 'Who should get this link?',
+      subtitle: 'Every selected parent can see everything inside this link.',
+      initial: _linkTags,
+      onSave: (set) {
+        _linkTags
+          ..clear()
+          ..addAll(set);
+      },
+    );
+  }
+
+  void _removeLink() {
+    setState(() {
+      _link = null;
+      _linkTags.clear();
+    });
+  }
+
+  Future<void> _launchLink(String url) async {
+    var opened = false;
+    try {
+      opened = await launchUrl(
+        Uri.parse(url),
+        mode: LaunchMode.externalApplication,
+      );
+    } catch (_) {}
+    if (!opened && mounted) _msg('Could not open the link.');
   }
 
   Future<void> _addFiles(List<XFile> files) async {
@@ -240,7 +290,13 @@ class _PhotosScreenState extends State<PhotosScreen> {
   }
 
   Future<void> _send() async {
-    if (_photos.isEmpty || _sending) return;
+    final link = _link;
+    if ((_photos.isEmpty && link == null) || _sending) return;
+
+    if (_linkNeedsTag) {
+      _msg('Please choose which children should get the link.');
+      return;
+    }
 
     if (_mode == 0 && _untaggedCount > 0) {
       _msg(
@@ -252,6 +308,10 @@ class _PhotosScreenState extends State<PhotosScreen> {
 
     final count = _photos.length;
     final photoWord = count == 1 ? 'photo' : 'photos';
+    final what = [
+      if (count > 0) '$count $photoWord',
+      if (link != null) '1 link',
+    ].join(' and ');
     final audience = _mode == 0
         ? 'parents of ${_allTaggedChildren.length} tagged '
         '${_allTaggedChildren.length == 1 ? 'child' : 'children'}'
@@ -265,15 +325,14 @@ class _PhotosScreenState extends State<PhotosScreen> {
           borderRadius: BorderRadius.circular(20),
         ),
         title: const Text(
-          'Send photos?',
-          style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+          'Send to parents?',
+          style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
         ),
         content: Text(
-          '$count $photoWord will be shared with $audience.'
+          '$what will be shared with $audience.'
               '\nDate: $_dateText'
-              '${_activity != null ? '\nActivity: $_activity' : ''}'
               '${_caption.text.trim().isNotEmpty ? '\nCaption: ${_caption.text.trim()}' : ''}',
-          style: const TextStyle(fontSize: 12.5, height: 1.6),
+          style: const TextStyle(fontSize: 13.5, height: 1.6),
         ),
         actions: [
           TextButton(
@@ -301,10 +360,6 @@ class _PhotosScreenState extends State<PhotosScreen> {
     // - "Whole class" mode: tags रिकामे (सगळ्या वर्गाला दिसतात).
     final isWholeClass = _mode == 1;
     final captionText = _caption.text.trim();
-    final fullCaption = [
-      if (_activity != null) _activity!,
-      if (captionText.isNotEmpty) captionText,
-    ].join(' · ');
 
     final sharedPhotos = _photos
         .map(
@@ -316,13 +371,24 @@ class _PhotosScreenState extends State<PhotosScreen> {
     )
         .toList();
 
+    // link सुद्धा त्याच ठिकाणी save होते; url मध्ये base64 ऐवजी link.
+    if (link != null) {
+      sharedPhotos.add(
+        SharedPhoto(
+          _counter++ % 4,
+          isWholeClass ? <String>[] : _linkTags.toList(),
+          url: link,
+        ),
+      );
+    }
+
     var queued = false;
     try {
       await AppState.instance
           .addPhotos(
-        count,
+        sharedPhotos.length,
         photos: sharedPhotos,
-        caption: fullCaption,
+        caption: captionText,
         wholeClass: isWholeClass,
         date: _date,
       )
@@ -332,7 +398,7 @@ class _PhotosScreenState extends State<PhotosScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() => _sending = false);
-      _msg('Could not send photos: $e');
+      _msg('Could not send: $e');
       return;
     }
     if (!mounted) return;
@@ -340,15 +406,16 @@ class _PhotosScreenState extends State<PhotosScreen> {
     setState(() {
       _sending = false;
       _photos.clear();
+      _link = null;
+      _linkTags.clear();
       _caption.clear();
-      _activity = null;
       _date = null;
     });
 
     _msg(
       queued
-          ? 'Internet is slow. Photos will be sent when the connection is back.'
-          : '$count $photoWord shared with $audience.',
+          ? 'Internet is slow. It will be sent when the connection is back.'
+          : '$what shared with $audience.',
     );
   }
 
@@ -400,7 +467,7 @@ class _PhotosScreenState extends State<PhotosScreen> {
                             title,
                             style: const TextStyle(
                               color: _dark,
-                              fontSize: 17,
+                              fontSize: 18,
                               fontWeight: FontWeight.w800,
                             ),
                           ),
@@ -419,7 +486,7 @@ class _PhotosScreenState extends State<PhotosScreen> {
                     ),
                     Text(
                       subtitle,
-                      style: const TextStyle(color: _muted, fontSize: 11),
+                      style: const TextStyle(color: _muted, fontSize: 12),
                     ),
                     const SizedBox(height: 15),
                     Wrap(
@@ -524,7 +591,7 @@ class _PhotosScreenState extends State<PhotosScreen> {
                 'Photo ${index + 1} of ${_photos.length}',
                 style: const TextStyle(
                   color: _dark,
-                  fontSize: 14,
+                  fontSize: 15,
                   fontWeight: FontWeight.w800,
                 ),
               ),
@@ -534,7 +601,7 @@ class _PhotosScreenState extends State<PhotosScreen> {
                   'No child tagged',
                   style: TextStyle(
                     color: _warn,
-                    fontSize: 11,
+                    fontSize: 12,
                     fontWeight: FontWeight.w700,
                   ),
                 )
@@ -557,7 +624,7 @@ class _PhotosScreenState extends State<PhotosScreen> {
                           t,
                           style: const TextStyle(
                             color: _primary,
-                            fontSize: 10,
+                            fontSize: 11,
                             fontWeight: FontWeight.w700,
                           ),
                         ),
@@ -632,13 +699,6 @@ class _PhotosScreenState extends State<PhotosScreen> {
             child: ListView(
               padding: const EdgeInsets.fromLTRB(16, 10, 16, 18),
               children: [
-                // RECEIVER TOGGLE (compact)
-                _sectionLabel('SEND TO'),
-                const SizedBox(height: 7),
-                _receiverToggle(),
-
-                const SizedBox(height: 14),
-
                 // PHOTO DATE
                 _sectionLabel('PHOTO DATE'),
                 const SizedBox(height: 7),
@@ -647,6 +707,13 @@ class _PhotosScreenState extends State<PhotosScreen> {
                   icon: Icons.calendar_today_rounded,
                   onTap: _pickDate,
                 ),
+
+                const SizedBox(height: 14),
+
+                // SEND TO (dropdown)
+                _sectionLabel('SEND TO'),
+                const SizedBox(height: 7),
+                _receiverDropdown(),
 
                 const SizedBox(height: 14),
 
@@ -670,8 +737,21 @@ class _PhotosScreenState extends State<PhotosScreen> {
                         onTap: _openGallery,
                       ),
                     ),
+                    const SizedBox(width: 9),
+                    Expanded(
+                      child: _sourceButton(
+                        title: 'Link',
+                        icon: Icons.link_rounded,
+                        onTap: _addLink,
+                      ),
+                    ),
                   ],
                 ),
+
+                if (_link != null) ...[
+                  const SizedBox(height: 10),
+                  _linkCard(_link!),
+                ],
 
                 const SizedBox(height: 18),
 
@@ -682,7 +762,7 @@ class _PhotosScreenState extends State<PhotosScreen> {
                       'Selected Photos',
                       style: TextStyle(
                         color: _dark,
-                        fontSize: 14,
+                        fontSize: 15,
                         fontWeight: FontWeight.w800,
                       ),
                     ),
@@ -700,7 +780,7 @@ class _PhotosScreenState extends State<PhotosScreen> {
                         '$count / $_maxPhotos',
                         style: const TextStyle(
                           color: _primary,
-                          fontSize: 9.5,
+                          fontSize: 10.5,
                           fontWeight: FontWeight.w800,
                         ),
                       ),
@@ -751,37 +831,12 @@ class _PhotosScreenState extends State<PhotosScreen> {
 
                 const SizedBox(height: 16),
 
-                // ACTIVITY
-                const Text(
-                  'Activity',
-                  style: TextStyle(
-                    color: _dark,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                const Text(
-                  'Optional — helps parents see what the photos are about.',
-                  style: TextStyle(color: _muted, fontSize: 10),
-                ),
-                const SizedBox(height: 9),
-                Wrap(
-                  spacing: 7,
-                  runSpacing: 7,
-                  children: [
-                    for (final a in _activities) _activityChip(a),
-                  ],
-                ),
-
-                const SizedBox(height: 16),
-
                 // CAPTION
                 const Text(
                   'Photo Caption',
                   style: TextStyle(
                     color: _dark,
-                    fontSize: 13,
+                    fontSize: 14,
                     fontWeight: FontWeight.w800,
                   ),
                 ),
@@ -796,7 +851,7 @@ class _PhotosScreenState extends State<PhotosScreen> {
                     hintText: 'e.g. Rhyme time and colouring with crayons...',
                     hintStyle: const TextStyle(
                       color: Color(0xFFA1AAA6),
-                      fontSize: 11,
+                      fontSize: 12,
                     ),
                     filled: true,
                     fillColor: Colors.white,
@@ -840,47 +895,230 @@ class _PhotosScreenState extends State<PhotosScreen> {
   // ---------------------------------------------------------------
   // SHARED HISTORY
   // ---------------------------------------------------------------
-  bool _showAllHistory = false;
+  static const int _historyPreview = 3;
 
   // base64 फोटो एकदाच decode होतो, म्हणजे screen अडखळत नाही.
   final Map<String, Uint8List> _historyCache = {};
 
+  // स्क्रीनवर फक्त शेवटच्या 3 पाठवणी; बाकी "View all" मध्ये.
   Widget _historySection() {
     final all = AppState.instance.photoBatches;
-    final list = _showAllHistory ? all : all.take(5).toList();
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text(
-          'Shared History',
-          style: TextStyle(
-            color: _dark,
-            fontSize: 14,
-            fontWeight: FontWeight.w800,
-          ),
+        Row(
+          children: [
+            const Expanded(
+              child: Text(
+                'Shared History',
+                style: TextStyle(
+                  color: _dark,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+            if (all.length > _historyPreview)
+              _miniAction(
+                Icons.history_rounded,
+                'View all (${all.length})',
+                _primary,
+                _openHistory,
+              ),
+          ],
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 8),
         if (all.isEmpty)
           const Text(
             'No photos shared yet.',
-            style: TextStyle(color: _muted, fontSize: 11),
+            style: TextStyle(color: _muted, fontSize: 12),
           ),
-        for (final batch in list) _historyCard(batch),
-        if (all.length > 5)
-          Center(
-            child: TextButton(
-              onPressed: () =>
-                  setState(() => _showAllHistory = !_showAllHistory),
-              child: Text(
-                _showAllHistory ? 'Show less' : 'Show all (${all.length})',
-              ),
-            ),
-          ),
+        for (final batch in all.take(_historyPreview)) _historyCard(batch),
       ],
     );
   }
 
+  // सर्व history वेगळ्या पानावर, महिन्यानुसार.
+  void _openHistory() {
+    const months = [
+      'January', 'February', 'March', 'April', 'May', 'June', 'July',
+      'August', 'September', 'October', 'November', 'December',
+    ];
+
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (pageContext) => Scaffold(
+          backgroundColor: const Color(0xFFF5F8F6),
+          appBar: buildPageAppBar(
+            title: 'Shared History',
+            subtitle: AppState.instance.className,
+            onBack: () => Navigator.pop(pageContext),
+          ),
+          body: ListenableBuilder(
+            listenable: AppState.instance,
+            builder: (context, _) {
+              final all = AppState.instance.photoBatches;
+              if (all.isEmpty) {
+                return const Center(child: Text('No photos shared yet.'));
+              }
+              return ListView.builder(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+                itemCount: all.length,
+                itemBuilder: (context, i) {
+                  final d = all[i].sentAt;
+                  final newMonth = i == 0 ||
+                      all[i - 1].sentAt.month != d.month ||
+                      all[i - 1].sentAt.year != d.year;
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (newMonth)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4, bottom: 8),
+                          child: Text(
+                            '${months[d.month - 1]} ${d.year}',
+                            style: const TextStyle(
+                              color: _muted,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                      _historyCard(all[i]),
+                    ],
+                  );
+                },
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
+  // एका पाठवणीतील सर्व फोटो / link.
+  void _openBatch(PhotoBatch batch) {
+    if (batch.photos.length == 1) {
+      final url = batch.photos.first.url;
+      _isLink(url) ? _launchLink(url!) : _openPhoto(url);
+      return;
+    }
+
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.of(ctx).size.height * 0.7,
+          ),
+          child: GridView.builder(
+            shrinkWrap: true,
+            padding: const EdgeInsets.all(14),
+            itemCount: batch.photos.length,
+            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: 3,
+              crossAxisSpacing: 8,
+              mainAxisSpacing: 8,
+            ),
+            itemBuilder: (context, i) {
+              final url = batch.photos[i].url;
+              return GestureDetector(
+                onTap: () =>
+                _isLink(url) ? _launchLink(url!) : _openPhoto(url),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(10),
+                  child: _historyImage(url),
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
+  // एकदा पाठवलेले फोटो / link सगळ्या पालकांकडून काढतो.
+  Future<void> _deleteBatch(PhotoBatch batch) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Text(
+          'Delete this post?',
+          style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+        ),
+        content: const Text(
+          'It will be removed for all parents. This cannot be undone.',
+          style: TextStyle(fontSize: 13.5, height: 1.5),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete', style: TextStyle(color: Colors.red)),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    var queued = false;
+    try {
+      final found = await FirebaseFirestore.instance
+          .collection('classes')
+          .doc(AppState.instance.classId)
+          .collection('photos')
+          .where('sentAt', isEqualTo: Timestamp.fromDate(batch.sentAt))
+          .get()
+          .timeout(const Duration(seconds: 20));
+
+      // एकाच वेळेच्या दोन पाठवणी असतील तर फक्त हीच निवडण्यासाठी.
+      final groups = <String, List<QueryDocumentSnapshot<Map<String, dynamic>>>>{};
+      for (final d in found.docs) {
+        final id = (d.data()['batchId'] ?? d.id).toString();
+        groups.putIfAbsent(id, () => []).add(d);
+      }
+      final wanted = _signature(batch.photos.map((p) => p.url));
+      final match = groups.values.where(
+            (g) => _signature(g.map((d) => d.data()['url'] as String?)) == wanted,
+      );
+      if (match.isEmpty) {
+        if (mounted) _msg('Could not find these photos. Please try again.');
+        return;
+      }
+
+      final write = FirebaseFirestore.instance.batch();
+      for (final d in match.first) {
+        write.delete(d.reference);
+      }
+      await write.commit().timeout(const Duration(seconds: 20));
+    } on TimeoutException {
+      queued = true;
+    } catch (e) {
+      if (mounted) _msg('Could not delete: $e');
+      return;
+    }
+    if (!mounted) return;
+    _msg(
+      queued
+          ? 'Internet is slow. Please check the history again shortly.'
+          : 'Deleted.',
+    );
+  }
+
+  String _signature(Iterable<String?> urls) =>
+      (urls.map((u) => u ?? '').toList()..sort()).join('|');
+
+  // लहान card: डावीकडे फोटो, मधे माहिती, उजवीकडे delete.
   Widget _historyCard(PhotoBatch batch) {
     final now = DateTime.now();
     final date = AppState.sameDay(batch.sentAt, now)
@@ -889,63 +1127,111 @@ class _PhotosScreenState extends State<PhotosScreen> {
         ? 'Yesterday'
         : AppState.dateLabel(batch.sentAt);
     final names = <String>{for (final p in batch.photos) ...p.tags};
-    final sentTo = batch.wholeClass ? 'Whole class' : names.join(', ');
+    final sentTo = batch.wholeClass
+        ? 'Whole class'
+        : names.length > 3
+        ? '${names.take(3).join(', ')} +${names.length - 3} more'
+        : names.join(', ');
     final count = batch.photos.length;
+    final links = batch.photos.where((p) => _isLink(p.url)).length;
+    final what = [
+      if (count > links)
+        '${count - links} ${count - links == 1 ? 'photo' : 'photos'}',
+      if (links > 0) '$links ${links == 1 ? 'link' : 'links'}',
+    ].join(' + ');
 
-    return Container(
-      width: double.infinity,
-      margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Material(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFFE5ECE9)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            '$date · $count ${count == 1 ? 'photo' : 'photos'}',
-            style: const TextStyle(
-              color: _dark,
-              fontSize: 12,
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-          if (sentTo.isNotEmpty) ...[
-            const SizedBox(height: 3),
-            Text(
-              'Sent to: $sentTo',
-              style: const TextStyle(color: _primary, fontSize: 10.5),
-            ),
-          ],
-          if (batch.caption.isNotEmpty) ...[
-            const SizedBox(height: 3),
-            Text(
-              batch.caption,
-              style: const TextStyle(color: _muted, fontSize: 10.5),
-            ),
-          ],
-          const SizedBox(height: 9),
-          SizedBox(
-            height: 74,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              itemCount: count,
-              separatorBuilder: (_, __) => const SizedBox(width: 8),
-              itemBuilder: (context, i) {
-                final url = batch.photos[i].url;
-                return GestureDetector(
-                  onTap: () => _openPhoto(url),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(10),
-                    child: SizedBox(width: 74, child: _historyImage(url)),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: const BorderSide(color: Color(0xFFE5ECE9)),
+        ),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(14),
+          onTap: () => _openBatch(batch),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(10, 10, 2, 10),
+            child: Row(
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(10),
+                  child: SizedBox(
+                    width: 56,
+                    height: 56,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        _historyImage(batch.photos.first.url),
+                        if (count > 1)
+                          ColoredBox(
+                            color: Colors.black45,
+                            child: Center(
+                              child: Text(
+                                '+${count - 1}',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
                   ),
-                );
-              },
+                ),
+                const SizedBox(width: 11),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '$date · $what',
+                        style: const TextStyle(
+                          color: _dark,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      if (sentTo.isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          'Sent to: $sentTo',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: _primary,
+                            fontSize: 11.5,
+                          ),
+                        ),
+                      ],
+                      if (batch.caption.isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          batch.caption,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(color: _muted, fontSize: 11.5),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Delete',
+                  onPressed: () => _deleteBatch(batch),
+                  icon: const Icon(
+                    Icons.delete_outline_rounded,
+                    color: Colors.red,
+                    size: 20,
+                  ),
+                ),
+              ],
             ),
           ),
-        ],
+        ),
       ),
     );
   }
@@ -956,6 +1242,12 @@ class _PhotosScreenState extends State<PhotosScreen> {
       child: Icon(Icons.image_not_supported_outlined, color: _muted),
     );
     if (url == null || url.isEmpty) return broken;
+    if (_isLink(url)) {
+      return const ColoredBox(
+        color: AppColors.primaryLight,
+        child: Icon(Icons.link_rounded, color: _primary, size: 28),
+      );
+    }
     if (url.startsWith('data:')) {
       try {
         final bytes = _historyCache.putIfAbsent(
@@ -1005,7 +1297,7 @@ class _PhotosScreenState extends State<PhotosScreen> {
       text,
       style: const TextStyle(
         color: _muted,
-        fontSize: 9.5,
+        fontSize: 10.5,
         fontWeight: FontWeight.w800,
         letterSpacing: 0.8,
       ),
@@ -1015,6 +1307,11 @@ class _PhotosScreenState extends State<PhotosScreen> {
   // Warning + Send button, shown at the end of the scrolling screen
   Widget _buildSendSection() {
     final count = _photos.length;
+    final hasLink = _link != null;
+    final photoLabel = '$count ${count == 1 ? 'Photo' : 'Photos'}';
+    final sendLabel = !hasLink
+        ? 'Send $photoLabel'
+        : (count == 0 ? 'Send Link' : 'Send $photoLabel + Link');
 
     return Column(
       children: [
@@ -1041,7 +1338,7 @@ class _PhotosScreenState extends State<PhotosScreen> {
                     '$_untaggedCount photo(s) need child tags.',
                     style: const TextStyle(
                       color: _warn,
-                      fontSize: 10.5,
+                      fontSize: 11.5,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
@@ -1052,75 +1349,64 @@ class _PhotosScreenState extends State<PhotosScreen> {
         AppButton(
           title: _sending
               ? 'Sending...'
-              : 'Send $count ${count == 1 ? 'Photo' : 'Photos'}',
+              : sendLabel,
           icon: Icons.send_rounded,
-          onPressed: (_photos.isEmpty || _sending) ? null : _send,
+          onPressed:
+          ((_photos.isEmpty && !hasLink) || _sending) ? null : _send,
         ),
       ],
     );
   }
 
-  // Small pill toggle: Selected Children | Whole Class
-  Widget _receiverToggle() {
+  // Dropdown: Selected Children | Whole Class
+  Widget _receiverDropdown() {
     return Container(
-      padding: const EdgeInsets.all(3),
+      height: 42,
+      padding: const EdgeInsets.symmetric(horizontal: 13),
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: const Color(0xFFE5ECE9)),
+        borderRadius: BorderRadius.circular(13),
+        border: Border.all(color: const Color(0xFFDCE9E3)),
       ),
-      child: Row(
-        children: [
-          Expanded(
-            child: _toggleOption(
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<int>(
+          value: _mode,
+          isExpanded: true,
+          dropdownColor: Colors.white,
+          borderRadius: BorderRadius.circular(13),
+          icon: const Icon(Icons.keyboard_arrow_down_rounded, color: _primary),
+          items: [
+            _receiverItem(
+              0,
               'Selected Children',
               Icons.person_pin_circle_outlined,
-              0,
             ),
-          ),
-          Expanded(
-            child: _toggleOption(
-              'Whole Class',
-              Icons.groups_2_outlined,
-              1,
-            ),
-          ),
-        ],
+            _receiverItem(1, 'Whole Class', Icons.groups_2_outlined),
+          ],
+          onChanged: (value) {
+            if (value != null) setState(() => _mode = value);
+          },
+        ),
       ),
     );
   }
 
-  Widget _toggleOption(String label, IconData icon, int value) {
-    final selected = _mode == value;
-
-    return GestureDetector(
-      onTap: () => setState(() => _mode = value),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
-        height: 38,
-        decoration: BoxDecoration(
-          color: selected ? _primary : Colors.transparent,
-          borderRadius: BorderRadius.circular(11),
-        ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(icon, size: 16, color: selected ? Colors.white : _muted),
-            const SizedBox(width: 5),
-            Flexible(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: selected ? Colors.white : _dark,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
+  DropdownMenuItem<int> _receiverItem(int value, String label, IconData icon) {
+    return DropdownMenuItem<int>(
+      value: value,
+      child: Row(
+        children: [
+          Icon(icon, size: 18, color: _primary),
+          const SizedBox(width: 9),
+          Text(
+            label,
+            style: const TextStyle(
+              color: _dark,
+              fontSize: 12.5,
+              fontWeight: FontWeight.w800,
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -1152,7 +1438,7 @@ class _PhotosScreenState extends State<PhotosScreen> {
                 title,
                 style: const TextStyle(
                   color: _dark,
-                  fontSize: 11.5,
+                  fontSize: 12.5,
                   fontWeight: FontWeight.w800,
                 ),
               ),
@@ -1176,7 +1462,7 @@ class _PhotosScreenState extends State<PhotosScreen> {
         label,
         style: TextStyle(
           color: color,
-          fontSize: 10,
+          fontSize: 11,
           fontWeight: FontWeight.w800,
         ),
       ),
@@ -1185,28 +1471,6 @@ class _PhotosScreenState extends State<PhotosScreen> {
         minimumSize: const Size(0, 30),
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
       ),
-    );
-  }
-
-  Widget _activityChip(String label) {
-    final selected = _activity == label;
-
-    return ChoiceChip(
-      label: Text(label),
-      selected: selected,
-      showCheckmark: false,
-      visualDensity: VisualDensity.compact,
-      selectedColor: _primary,
-      backgroundColor: Colors.white,
-      side: BorderSide(
-        color: selected ? _primary : const Color(0xFFE5ECE9),
-      ),
-      labelStyle: TextStyle(
-        color: selected ? Colors.white : _dark,
-        fontSize: 10.5,
-        fontWeight: FontWeight.w700,
-      ),
-      onSelected: (_) => setState(() => _activity = selected ? null : label),
     );
   }
 
@@ -1281,7 +1545,7 @@ class _PhotosScreenState extends State<PhotosScreen> {
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         color: noTag ? _warn : _dark,
-                        fontSize: 8,
+                        fontSize: 9,
                         fontWeight: FontWeight.w700,
                       ),
                     ),
@@ -1294,7 +1558,23 @@ class _PhotosScreenState extends State<PhotosScreen> {
     );
   }
 
+  static const int _tagPreview = 3;
+  bool _showAllTagged = false;
+
   Widget _taggedChildrenCard(Map<String, int> counts) {
+    final total = _children.length;
+    // एकाच पहिल्या नावाची दोन मुले असतील तरी बरोबर मोजतो.
+    final allTagged =
+        total > 0 && counts.length == _children.toSet().length;
+    // बंद असताना: सगळे tag असतील तर नावे नाहीत, नाहीतर पहिली 3.
+    final shown = _showAllTagged
+        ? counts.entries.toList()
+        : allTagged
+        ? <MapEntry<String, int>>[]
+        : counts.entries.take(_tagPreview).toList();
+    final hidden = counts.length - shown.length;
+    final canToggle = allTagged || counts.length > _tagPreview;
+
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
@@ -1312,7 +1592,7 @@ class _PhotosScreenState extends State<PhotosScreen> {
                   'Tagged Children',
                   style: TextStyle(
                     color: _dark,
-                    fontSize: 13,
+                    fontSize: 14,
                     fontWeight: FontWeight.w800,
                   ),
                 ),
@@ -1321,7 +1601,7 @@ class _PhotosScreenState extends State<PhotosScreen> {
                 '${counts.length} of ${_children.length}',
                 style: const TextStyle(
                   color: _primary,
-                  fontSize: 10,
+                  fontSize: 11,
                   fontWeight: FontWeight.w800,
                 ),
               ),
@@ -1331,42 +1611,106 @@ class _PhotosScreenState extends State<PhotosScreen> {
           if (counts.isEmpty)
             const Text(
               'No child tagged yet.',
-              style: TextStyle(color: _muted, fontSize: 11),
+              style: TextStyle(color: _muted, fontSize: 12),
             )
-          else
+          else if (allTagged) ...[
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    total == 1
+                        ? '1 child tagged'
+                        : 'All $total children tagged',
+                    style: const TextStyle(
+                      color: _dark,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                _tagToggle(_showAllTagged ? 'Show less' : 'View all'),
+              ],
+            ),
+            if (_showAllTagged) ...[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 7,
+                runSpacing: 7,
+                children: [for (final e in shown) _tagNameChip(e)],
+              ),
+            ],
+          ] else if (_showAllTagged)
             Wrap(
               spacing: 7,
               runSpacing: 7,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                for (final entry in counts.entries)
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 9,
-                      vertical: 7,
-                    ),
-                    decoration: BoxDecoration(
-                      color: AppColors.primaryLight,
-                      borderRadius: BorderRadius.circular(9),
-                    ),
-                    child: Text(
-                      '${entry.key} · ${entry.value} '
-                          '${entry.value == 1 ? 'photo' : 'photos'}',
-                      style: const TextStyle(
-                        color: _primary,
-                        fontSize: 9,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
+                for (final e in shown) _tagNameChip(e),
+                if (canToggle) _tagToggle('Show less'),
               ],
+            )
+          else
+          // बंद असताना: नावे आणि "+N more" एकाच ओळीत.
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final e in shown) ...[
+                    _tagNameChip(e),
+                    const SizedBox(width: 6),
+                  ],
+                  if (canToggle) _tagToggle('+$hidden more'),
+                ],
+              ),
             ),
           const SizedBox(height: 12),
           const Text(
             'Parents receive photos tagged with their child. '
                 'Please verify the tags before sharing.',
-            style: TextStyle(color: _muted, fontSize: 10, height: 1.5),
+            style: TextStyle(color: _muted, fontSize: 11, height: 1.5),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _tagNameChip(MapEntry<String, int> entry) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
+      decoration: BoxDecoration(
+        color: AppColors.primaryLight,
+        borderRadius: BorderRadius.circular(9),
+      ),
+      child: Text(
+        [
+          entry.key,
+          if (entry.value > 0)
+            '${entry.value} ${entry.value == 1 ? 'photo' : 'photos'}',
+          if (_link != null && _linkTags.contains(entry.key)) 'link',
+        ].join(' · '),
+        style: const TextStyle(
+          color: _primary,
+          fontSize: 10,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+    );
+  }
+
+  Widget _tagToggle(String label) {
+    return TextButton(
+      onPressed: () => setState(() => _showAllTagged = !_showAllTagged),
+      style: TextButton.styleFrom(
+        foregroundColor: _primary,
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        minimumSize: const Size(0, 30),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+      child: Text(
+        label,
+        style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800),
       ),
     );
   }
@@ -1394,11 +1738,69 @@ class _PhotosScreenState extends State<PhotosScreen> {
                   'of ${AppState.instance.className}.',
               style: const TextStyle(
                 color: Color(0xFF326A9E),
-                fontSize: 10,
+                fontSize: 11,
                 height: 1.5,
                 fontWeight: FontWeight.w600,
               ),
             ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _linkCard(String link) {
+    final tagText = _mode == 1
+        ? 'Whole class'
+        : (_linkTags.isEmpty ? 'Tap to choose children' : _linkTags.join(', '));
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: _linkNeedsTag ? _warn : const Color(0xFFE5ECE9),
+        ),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.link_rounded, color: _primary, size: 20),
+          const SizedBox(width: 10),
+          Expanded(
+            child: InkWell(
+              onTap: _mode == 0 ? _editLinkTags : null,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    link,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: _dark, fontSize: 12),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    tagText,
+                    style: TextStyle(
+                      color: _linkNeedsTag ? _warn : _primary,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          IconButton(
+            tooltip: 'Check link',
+            onPressed: () => _launchLink(link),
+            icon: const Icon(Icons.open_in_new_rounded, size: 17, color: _muted),
+          ),
+          IconButton(
+            tooltip: 'Remove link',
+            onPressed: _removeLink,
+            icon: const Icon(Icons.close_rounded, size: 17, color: _muted),
           ),
         ],
       ),
@@ -1426,16 +1828,139 @@ class _PhotosScreenState extends State<PhotosScreen> {
             'No photos selected',
             style: TextStyle(
               color: _dark,
-              fontSize: 13,
+              fontSize: 14,
               fontWeight: FontWeight.w800,
             ),
           ),
           SizedBox(height: 5),
           Text(
             'Use Camera or Gallery to add photos.',
-            style: TextStyle(color: _muted, fontSize: 10),
+            style: TextStyle(color: _muted, fontSize: 11),
           ),
         ],
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------
+// LINK SHEET: Drive / Google Photos link paste करण्यासाठी
+// ---------------------------------------------------------------
+class _LinkSheet extends StatefulWidget {
+  const _LinkSheet({required this.initial});
+
+  final String initial;
+
+  @override
+  State<_LinkSheet> createState() => _LinkSheetState();
+}
+
+class _LinkSheetState extends State<_LinkSheet> {
+  static const Set<String> _hosts = {
+    'drive.google.com',
+    'photos.google.com',
+    'photos.app.goo.gl',
+  };
+
+  late final TextEditingController _text =
+  TextEditingController(text: widget.initial);
+  String? _error;
+
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  Future<void> _paste() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    if (!mounted || data?.text == null) return;
+    setState(() {
+      _text.text = data!.text!.trim();
+      _error = null;
+    });
+  }
+
+  Future<void> _openDrive() async {
+    try {
+      await launchUrl(
+        Uri.parse('https://drive.google.com'),
+        mode: LaunchMode.externalApplication,
+      );
+    } catch (_) {
+      if (mounted) setState(() => _error = 'Could not open Google Drive.');
+    }
+  }
+
+  void _save() {
+    // share केलेल्या मजकुरात इतर शब्द असतील तर फक्त link घेतो.
+    final match = RegExp(r'https://\S+').firstMatch(_text.text);
+    final uri = match == null ? null : Uri.tryParse(match.group(0)!);
+    if (uri == null || !_hosts.contains(uri.host)) {
+      setState(() => _error = 'Paste a Google Drive or Google Photos link.');
+      return;
+    }
+    Navigator.pop(context, uri.toString());
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(18, 18, 18, 18),
+        decoration: const BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        ),
+        child: SafeArea(
+          top: false,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Add photo link',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'Upload the photos to Google Drive, set access to '
+                    '"Anyone with the link" (Viewer), then paste the link here.',
+                style: TextStyle(fontSize: 12.5, height: 1.5),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _text,
+                keyboardType: TextInputType.url,
+                autocorrect: false,
+                decoration: InputDecoration(
+                  hintText: 'https://drive.google.com/...',
+                  errorText: _error,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  suffixIcon: IconButton(
+                    tooltip: 'Paste',
+                    onPressed: _paste,
+                    icon: const Icon(Icons.content_paste_rounded),
+                  ),
+                ),
+              ),
+              TextButton.icon(
+                onPressed: _openDrive,
+                icon: const Icon(Icons.open_in_new_rounded, size: 16),
+                label: const Text('Open Google Drive'),
+              ),
+              const SizedBox(height: 8),
+              AppButton(
+                title: 'Add link',
+                icon: Icons.link_rounded,
+                onPressed: _save,
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

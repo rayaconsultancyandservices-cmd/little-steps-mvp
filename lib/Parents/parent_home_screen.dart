@@ -1031,6 +1031,9 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
   static const int _maxDateGroups = 10; // Home वर जास्तीत जास्त इतक्या तारखा
   static const double _tileSize = 128;
 
+  static bool _isLink(String? url) =>
+      url != null && url.startsWith('https://');
+
   String _fmtDate(DateTime d) =>
       '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year}';
 
@@ -1094,7 +1097,14 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
 
   /// एका तारखेचा एक tile: पहिला फोटो + त्यावर "Today / 29/11/2026" आणि "3 photos".
   Widget _photoDateTile(DateTime day, List<SharedPhoto> photos, bool isToday) {
-    final count = photos.length;
+    // Drive link हा फोटो नसतो: cover साठी खरा फोटो निवडतो आणि वेगळा मोजतो.
+    final real = photos.where((p) => !_isLink(p.url)).toList();
+    final links = photos.length - real.length;
+    final label = [
+      if (real.isNotEmpty)
+        '${real.length} ${real.length == 1 ? 'photo' : 'photos'}',
+      if (links > 0) '$links ${links == 1 ? 'album' : 'albums'}',
+    ].join(' · ');
     return GestureDetector(
       onTap: () => widget.onNavigate(1),
       child: SizedBox(
@@ -1105,7 +1115,7 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
           child: Stack(
             fit: StackFit.expand,
             children: [
-              _photoThumb(photos.first),
+              _photoThumb(real.isNotEmpty ? real.first : photos.first),
               // खालचा गडद gradient — मजकूर नीट वाचता यावा म्हणून.
               Positioned(
                 left: 0,
@@ -1139,7 +1149,9 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
                       ),
                       const SizedBox(height: 1),
                       Text(
-                        '$count ${count == 1 ? 'photo' : 'photos'}',
+                        label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
                           fontSize: 9.5,
                           fontWeight: FontWeight.w700,
@@ -1165,6 +1177,20 @@ class _ParentHomeScreenState extends State<ParentHomeScreen>
     final placeholder = PhotoTile(colorIndex: p.colorIndex);
     final u = p.url;
     if (u == null || u.isEmpty) return placeholder;
+
+    if (_isLink(u)) {
+      return const ColoredBox(
+        color: ParentColors.tint,
+        child: Align(
+          alignment: Alignment(0, -0.35),
+          child: Icon(
+            Icons.photo_library_rounded,
+            size: 36,
+            color: ParentColors.primary,
+          ),
+        ),
+      );
+    }
 
     if (u.startsWith('data:')) {
       Uint8List? bytes = _thumbCache[u];
