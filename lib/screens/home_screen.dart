@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../state/app_state.dart';
 import 'syllabus_screen.dart';
+import 'my_students_screen.dart';
 import 'leave_requests_screen.dart';
 import '../theme/app_colors.dart';
 import 'login_screen.dart';
@@ -348,6 +349,16 @@ class _HomeScreenState extends State<HomeScreen> {
             const width = 76.0;
 
             final tiles = <Widget>[
+              _tile(
+                width: width,
+                icon: Icons.groups_rounded,
+                label: 'My Students',
+                color: const Color(0xFF3F7CC4),
+                light: const Color(0xFFE7F1FF),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const MyStudentsScreen()),
+                ),
+              ),
               _tile(
                 width: width,
                 icon: Icons.fact_check_rounded,
