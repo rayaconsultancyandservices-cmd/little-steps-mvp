@@ -35,7 +35,8 @@ String _digits(String v) => v
     .replaceAllMapped(RegExp('[०-९]'), (m) => '${m[0]!.codeUnitAt(0) - 0x0966}');
 
 Future<List<_Row>> _readChapters(PlatformFile file, String textbook) async {
-  final ext = (file.extension ?? '').toLowerCase();
+  final ext = file.name.split('.').last.toLowerCase();
+  final bytes = await file.readAsBytes();
   final mime = ext == 'pdf'
       ? 'application/pdf'
       : ext == 'png'
@@ -58,7 +59,7 @@ Future<List<_Row>> _readChapters(PlatformFile file, String textbook) async {
   // उत्तर आलं नाही तर loading कायम फिरत राहू नये म्हणून timeout.
   final response = await model.generateContent([
     Content.multi([
-      InlineDataPart(mime, file.bytes!),
+      InlineDataPart(mime, bytes),
       TextPart(
         'This is the school textbook "$textbook" or its contents page. '
             'List every chapter in order, using the table of contents. '
@@ -149,14 +150,14 @@ Future<List<_Row>?> _rowsFromPaste(BuildContext context) async {
 }
 
 Future<List<_Row>?> _rowsFromFile(BuildContext context, String textbook) async {
-  final picked = await FilePicker.platform.pickFiles(
+  final file = await FilePicker.pickFile(
     type: FileType.custom,
     allowedExtensions: ['pdf', 'jpg', 'jpeg', 'png'],
-    withData: true,
   );
-  final file = picked?.files.single;
-  if (file == null || file.bytes == null || !context.mounted) return null;
-  if (file.size > _maxBytes) {
+  if (file == null) return null;
+  final size = (await file.readAsBytes()).length;
+  if (!context.mounted) return null;
+  if (size > _maxBytes) {
     adminSnack(
         context,
         'File is larger than 14 MB. Upload only the contents (अनुक्रमणिका) '

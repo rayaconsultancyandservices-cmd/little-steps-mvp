@@ -272,7 +272,8 @@ class _AdminSyllabusScreenState extends State<AdminSyllabusScreen> {
     final ref = FirebaseStorage.instance.ref(
         'syllabus/$classId/${DateTime.now().millisecondsSinceEpoch}.pdf');
     await ref.putData(
-        file.bytes!, SettableMetadata(contentType: 'application/pdf'));
+        await file.readAsBytes(),
+        SettableMetadata(contentType: 'application/pdf'));
     return ref.getDownloadURL();
   }
 
@@ -299,6 +300,7 @@ class _AdminSyllabusScreenState extends State<AdminSyllabusScreen> {
     final name = TextEditingController(text: old == null ? '' : _bookName(old));
     final oldUrl = (old?['url'] ?? '').toString();
     PlatformFile? pdf;
+    var pdfSize = 0;
     String? pdfError;
     // Storage मधली link दाखवायची नाही; Drive सारखी बाहेरची link field मध्ये दिसेल.
     final oldIsUpload = oldUrl.contains('firebasestorage.googleapis.com');
@@ -359,18 +361,19 @@ class _AdminSyllabusScreenState extends State<AdminSyllabusScreen> {
                   const SizedBox(height: 8),
                   OutlinedButton.icon(
                     onPressed: () async {
-                      final picked = await FilePicker.platform.pickFiles(
+                      final file = await FilePicker.pickFile(
                         type: FileType.custom,
                         allowedExtensions: ['pdf'],
-                        withData: true,
                       );
-                      final file = picked?.files.single;
-                      if (file == null || !ctx.mounted) return;
+                      if (file == null) return;
+                      final size = (await file.readAsBytes()).length;
+                      if (!ctx.mounted) return;
                       setD(() {
-                        if (file.bytes == null || file.size > _maxPdfBytes) {
+                        if (size > _maxPdfBytes) {
                           pdfError = 'Choose a PDF smaller than 50 MB.';
                         } else {
                           pdf = file;
+                          pdfSize = size;
                           pdfError = null;
                         }
                       });
@@ -384,7 +387,7 @@ class _AdminSyllabusScreenState extends State<AdminSyllabusScreen> {
                   Text(
                     pdfError ??
                         (pdf != null
-                            ? '${pdf!.name} (${(pdf!.size / 1048576).toStringAsFixed(1)} MB)'
+                            ? '${pdf!.name} (${(pdfSize / 1048576).toStringAsFixed(1)} MB)'
                             : oldUrl.isEmpty
                             ? 'No file selected.'
                             : oldIsUpload

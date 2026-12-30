@@ -222,10 +222,9 @@ class _StudentFormState extends State<_StudentForm> {
   }
 
   Future<void> _pickPhoto() async {
-    final picked = await FilePicker.platform
-        .pickFiles(type: FileType.image, withData: true);
-    final bytes = picked?.files.first.bytes;
-    if (bytes == null) return;
+    final file = await FilePicker.pickFile(type: FileType.image);
+    if (file == null) return;
+    final bytes = await file.readAsBytes();
     final decoded = img.decodeImage(bytes);
     if (!mounted) return;
     if (decoded == null) {

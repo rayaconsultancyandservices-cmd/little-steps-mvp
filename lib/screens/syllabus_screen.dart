@@ -924,14 +924,14 @@ class _HomeworkSheetState extends State<_HomeworkSheet> {
 
   Future<void> _pickPdf() async {
     try {
-      final picked = await FilePicker.platform.pickFiles(
+      final file = await FilePicker.pickFile(
         type: FileType.custom,
         allowedExtensions: ['pdf'],
-        withData: true,
       );
-      final file = picked?.files.single;
-      if (file?.bytes == null) return;
-      _setFile(file!.name, file.bytes!);
+      if (file == null) return;
+      final bytes = await file.readAsBytes();
+      if (!mounted) return;
+      _setFile(file.name, bytes);
     } catch (_) {
       if (mounted) setState(() => _fileError = 'Could not add the PDF.');
     }
