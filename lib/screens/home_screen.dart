@@ -6,6 +6,7 @@ import 'my_students_screen.dart';
 import 'leave_requests_screen.dart';
 import '../theme/app_colors.dart';
 import 'login_screen.dart';
+import 'qr_codes_screen.dart';
 import '../services/auth_service.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -425,6 +426,18 @@ class _HomeScreenState extends State<HomeScreen> {
                 light: const Color(0xFFDDF2EC),
                 onTap: () => Navigator.of(context).push(
                   MaterialPageRoute(builder: (_) => const SyllabusScreen()),
+                ),
+              ),
+              _tile(
+                width: width,
+                icon: Icons.qr_code_2_rounded,
+                label: 'QR Codes',
+                color: const Color(0xFF3D6FB6),
+                light: const Color(0xFFE6EEFA),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const QrCodesScreen(),
+                  ),
                 ),
               ),
             ];
