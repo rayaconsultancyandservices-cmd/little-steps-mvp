@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Little Steps</title>
+  <link rel="icon" type="image/png" href="favicon.png">
+  <!--
+    Public page opened by QR codes made in the Admin panel / Teacher app.
+    Reads qr_codes/{id} from Firestore (REST, no login) and shows the
+    text, audio and video. Needs a Firestore rule that allows `get` on
+    qr_codes for everyone.
+  -->
+  <style>
+    :root {
+      --primary: #2F8877;
+      --dark: #183B45;
+      --muted: #7B8794;
+      --border: #E3E9EC;
+      --bg: #F4F7F8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--dark);
+      -webkit-font-smoothing: antialiased;
+    }
+    header {
+      background: linear-gradient(135deg, #104F58, #087F79 60%, #27B69B);
+      color: #fff;
+      padding: 22px 20px 54px;
+    }
+    header .brand { font-size: 13px; font-weight: 700; opacity: .85; letter-spacing: .3px; }
+    header h1 { margin: 8px 0 0; font-size: 22px; line-height: 1.25; font-weight: 800; }
+    main {
+      max-width: 640px;
+      margin: -36px auto 40px;
+      padding: 0 16px;
+    }
+    .card {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 18px;
+      margin-bottom: 14px;
+      box-shadow: 0 4px 14px rgba(0,0,0,.04);
+    }
+    .label {
+      display: flex; align-items: center; gap: 8px;
+      font-size: 12px; font-weight: 800; text-transform: uppercase;
+      letter-spacing: .5px; color: var(--muted); margin-bottom: 10px;
+    }
+    .text { white-space: pre-wrap; word-wrap: break-word; font-size: 16px; line-height: 1.6; }
+    audio, video { width: 100%; display: block; border-radius: 12px; }
+    video { background: #000; max-height: 70vh; }
+    .file { font-size: 12px; color: var(--muted); margin-top: 8px; word-break: break-all; }
+    .file a { color: var(--primary); font-weight: 700; text-decoration: none; }
+    .state { text-align: center; padding: 40px 18px; color: var(--muted); font-size: 15px; }
+    .spinner {
+      width: 34px; height: 34px; margin: 0 auto 14px;
+      border: 4px solid #DDF2EC; border-top-color: var(--primary);
+      border-radius: 50%; animation: spin 0.9s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    footer { text-align: center; font-size: 12px; color: var(--muted); padding-bottom: 28px; }
+    .meta { font-size: 13px; margin-top: 6px; opacity: .85; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">Little Steps</div>
+    <h1 id="title">Loading…</h1>
+    <div class="meta" id="meta"></div>
+  </header>
+  <main id="main">
+    <div class="card state"><div class="spinner"></div>Loading content…</div>
+  </main>
+  <footer>Shared with Little Steps</footer>
+
+  <script>
+    (function () {
+      var PROJECT = 'little-steps-school-3df4c';
+      var main = document.getElementById('main');
+      var titleEl = document.getElementById('title');
+      var metaEl = document.getElementById('meta');
+
+      function el(tag, cls, text) {
+        var e = document.createElement(tag);
+        if (cls) e.className = cls;
+        if (text != null) e.textContent = text;
+        return e;
+      }
+
+      function showState(title, msg) {
+        titleEl.textContent = title;
+        document.title = title + ' · Little Steps';
+        main.innerHTML = '';
+        main.appendChild(el('div', 'card state', msg));
+      }
+
+      function str(fields, key) {
+        var f = fields && fields[key];
+        return f && typeof f.stringValue === 'string' ? f.stringValue : '';
+      }
+
+      function safeUrl(u) {
+        try {
+          var parsed = new URL(u);
+          return parsed.protocol === 'https:' ? parsed.href : '';
+        } catch (e) { return ''; }
+      }
+
+      function mediaCard(kind, url, name) {
+        var card = el('div', 'card');
+        card.appendChild(el('div', 'label', kind === 'audio' ? '🎵 Audio' : '🎬 Video'));
+        var m = document.createElement(kind);
+        m.controls = true;
+        m.preload = 'metadata';
+        m.setAttribute('playsinline', '');
+        m.src = url;
+        card.appendChild(m);
+        var f = el('div', 'file');
+        f.appendChild(document.createTextNode((name || kind) + ' · '));
+        var a = el('a', null, 'Open file');
+        a.href = url;
+        a.target = '_blank';
+        a.rel = 'noopener';
+        f.appendChild(a);
+        card.appendChild(f);
+        return card;
+      }
+
+      var id = new URLSearchParams(location.search).get('id');
+      if (!id || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) {
+        showState('QR not found', 'This QR code link is not valid.');
+        return;
+      }
+
+      var url = 'https://firestore.googleapis.com/v1/projects/' + PROJECT +
+        '/databases/(default)/documents/qr_codes/' + encodeURIComponent(id);
+
+      fetch(url).then(function (r) {
+        if (r.status === 404) throw new Error('missing');
+        if (!r.ok) throw new Error('http ' + r.status);
+        return r.json();
+      }).then(function (doc) {
+        var x = doc.fields || {};
+        var title = str(x, 'title') || 'Shared content';
+        var text = str(x, 'text');
+        var audio = safeUrl(str(x, 'audioUrl'));
+        var video = safeUrl(str(x, 'videoUrl'));
+        var by = str(x, 'createdByName');
+        var school = str(x, 'schoolName');
+
+        titleEl.textContent = title;
+        document.title = title + ' · Little Steps';
+        metaEl.textContent = [by, school].filter(Boolean).join(' · ');
+        main.innerHTML = '';
+
+        if (text.trim()) {
+          var c = el('div', 'card');
+          c.appendChild(el('div', 'label', '📝 Message'));
+          c.appendChild(el('div', 'text', text));
+          main.appendChild(c);
+        }
+        if (video) main.appendChild(mediaCard('video', video, str(x, 'videoName')));
+        if (audio) main.appendChild(mediaCard('audio', audio, str(x, 'audioName')));
+        if (!text.trim() && !audio && !video) {
+          main.appendChild(el('div', 'card state', 'This QR has no content.'));
+        }
+      }).catch(function (e) {
+        if (e && e.message === 'missing') {
+          showState('QR not found', 'This QR code was deleted or does not exist.');
+        } else {
+          showState('Could not load', 'Please check your internet connection and scan again.');
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

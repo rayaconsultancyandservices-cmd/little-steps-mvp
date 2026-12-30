@@ -1,0 +1,17 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // QR codes: audio / video files. Files are opened through their
+    // download link (token), so no public read rule is needed.
+    match /qr_media/{uid}/{qrId}/{fileName} {
+      allow write: if request.auth != null
+        && request.auth.uid == uid
+        && request.resource.size < 105 * 1024 * 1024
+        && request.resource.contentType.matches('(audio|video)/.*');
+      allow delete: if request.auth != null && request.auth.uid == uid;
+      // Admin can delete any QR file.
+      allow delete: if request.auth != null
+        && firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+  }
+}
